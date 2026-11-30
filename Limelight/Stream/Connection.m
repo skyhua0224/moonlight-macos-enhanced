@@ -462,9 +462,8 @@ typedef NS_ENUM(NSInteger, MLAudioRendererBackend) {
     }
 }
 
-static NSMutableDictionary<NSValue*, Connection*>* gConnectionMap;
-static dispatch_queue_t gConnectionMapQueue;
-static void *gConnectionMapQueueKey = &gConnectionMapQueueKey;
+// Use raw context addresses so per-frame and per-packet lookups need no boxed key.
+static NSMapTable *gConnectionMap;
 static os_unfair_lock gConnectionMapLock = OS_UNFAIR_LOCK_INIT;
 static os_unfair_lock gConnectionLifecycleLock = OS_UNFAIR_LOCK_INIT;
 static void *gMicQueueKey = &gMicQueueKey;
@@ -482,9 +481,9 @@ static void *gClipboardQueueKey = &gClipboardQueueKey;
 static void EnsureConnectionMap(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        gConnectionMap = [NSMutableDictionary dictionary];
-        gConnectionMapQueue = dispatch_queue_create("moonlight.connection.map", DISPATCH_QUEUE_SERIAL);
-        dispatch_queue_set_specific(gConnectionMapQueue, gConnectionMapQueueKey, gConnectionMapQueueKey, NULL);
+        gConnectionMap = [[NSMapTable alloc] initWithKeyOptions:NSPointerFunctionsOpaqueMemory | NSPointerFunctionsOpaquePersonality
+                                                   valueOptions:NSPointerFunctionsStrongMemory
+                                                       capacity:0];
     });
 }
 
@@ -493,9 +492,8 @@ static void RegisterConnection(PML_CONNECTION_CONTEXT ctx, Connection* connectio
         return;
     }
     EnsureConnectionMap();
-    NSValue *key = [NSValue valueWithPointer:ctx];
     os_unfair_lock_lock(&gConnectionMapLock);
-    gConnectionMap[key] = connection;
+    NSMapInsert(gConnectionMap, ctx, (__bridge void *)connection);
     os_unfair_lock_unlock(&gConnectionMapLock);
 }
 
@@ -504,9 +502,8 @@ static void UnregisterConnection(PML_CONNECTION_CONTEXT ctx) {
         return;
     }
     EnsureConnectionMap();
-    NSValue *key = [NSValue valueWithPointer:ctx];
     os_unfair_lock_lock(&gConnectionMapLock);
-    [gConnectionMap removeObjectForKey:key];
+    NSMapRemove(gConnectionMap, ctx);
     os_unfair_lock_unlock(&gConnectionMapLock);
 }
 
@@ -515,10 +512,8 @@ static Connection* ConnectionForContext(PML_CONNECTION_CONTEXT ctx) {
         return nil;
     }
     EnsureConnectionMap();
-    NSValue *key = [NSValue valueWithPointer:ctx];
-    __block Connection *conn = nil;
     os_unfair_lock_lock(&gConnectionMapLock);
-    conn = gConnectionMap[key];
+    Connection *conn = (__bridge Connection *)NSMapGet(gConnectionMap, ctx);
     os_unfair_lock_unlock(&gConnectionMapLock);
     return conn;
 }
@@ -975,15 +970,18 @@ void DrStop(void)
     }
 }
 
+// Recurring common-c callbacks run on pthreads that do not drain a pool between calls.
 int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit)
 {
-    // Use the optimized renderer path which includes buffer pooling
-    Connection *conn = CurrentConnection();
-    VideoDecoderRenderer *renderer = ConnectionGetRendererSnapshot(conn);
-    if (conn == nil || renderer == nil) {
-        return DR_OK;
+    @autoreleasepool {
+        // Use the optimized renderer path which includes buffer pooling
+        Connection *conn = CurrentConnection();
+        VideoDecoderRenderer *renderer = ConnectionGetRendererSnapshot(conn);
+        if (conn == nil || renderer == nil) {
+            return DR_OK;
+        }
+        return [renderer submitDecodeUnit:decodeUnit];
     }
-    return [renderer submitDecodeUnit:decodeUnit];
 }
 
 int ArInit(int audioConfiguration, POPUS_MULTISTREAM_CONFIGURATION originalOpusConfig, void* context, int flags)
@@ -1798,142 +1796,144 @@ static void MLCompressedHandleSample(Connection *conn, const char *sampleData, i
 
 void ArDecodeAndPlaySample(char* sampleData, int sampleLength)
 {
-    Connection *conn = CurrentConnection();
-    if (conn == nil) {
-        return;
-    }
-    const BOOL usePcm = conn->_audioCodec == MLAudioCodecPcm;
-    const BOOL useCompressed = conn->_audioCodec == MLAudioCodecAc3 || conn->_audioCodec == MLAudioCodecEac3;
-    if (!usePcm && !useCompressed && conn->_opusDecoder == NULL) {
-        return;
-    }
-    if (sampleData != NULL && sampleLength > 0 &&
-        __atomic_load_n(&conn->_audioAnyPacketSeen, __ATOMIC_RELAXED) == 0) {
-        __atomic_store_n(&conn->_audioAnyPacketSeen, 1, __ATOMIC_RELAXED);
-    }
-
-    int decodeLen;
-
-    if (!conn->_audioDecodeThreadPriorityRaised) {
-        int qosResult = pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
-        if (qosResult == 0) {
-            Log(LOG_I, @"Audio decode thread QoS promoted: backend=%d",
-                (int)conn->_audioRendererBackend);
-        } else {
-            Log(LOG_W, @"Audio decode thread QoS promotion failed: backend=%d error=%d",
-                (int)conn->_audioRendererBackend,
-                qosResult);
+    @autoreleasepool {
+        Connection *conn = CurrentConnection();
+        if (conn == nil) {
+            return;
         }
-        conn->_audioDecodeThreadPriorityRaised = YES;
-    }
-    
-    // Passthrough frames never touch the ring, which nothing consumes then and
-    // which therefore sits full: they must be handled before the ring check.
-    if (useCompressed && __atomic_load_n(&conn->_audioPassthroughActive, __ATOMIC_ACQUIRE) != 0) {
-        MLCompressedHandleSample(conn, sampleData, sampleLength);
-        return;
-    }
-
-    // Check if there is space for this sample in the buffer. Again, this can race
-    // but in the worst case, we'll not see the sample callback having consumed a sample.
-    // While no output is running (still starting, or retrying after a failure) nothing
-    // consumes, so the ring fills once and the rest is dropped here without blocking
-    // or logging; the output start discards that stale content.
-    if (conn->_audioBufferEntries == 0 || ((conn->_audioBufferWriteIndex + 1) % conn->_audioBufferEntries) == conn->_audioBufferReadIndex) {
-        // Counted so the ring line shows when the output side keeps the ring full, which
-        // is how audio is lost without any network loss (not logged per packet). Drops
-        // before the output runs are expected (the start discards that content).
-        if (conn->_audioOutputRunning) {
-            conn->_audioRingFullDrops++;
+        const BOOL usePcm = conn->_audioCodec == MLAudioCodecPcm;
+        const BOOL useCompressed = conn->_audioCodec == MLAudioCodecAc3 || conn->_audioCodec == MLAudioCodecEac3;
+        if (!usePcm && !useCompressed && conn->_opusDecoder == NULL) {
+            return;
         }
-        MLAudioRxReportStats(conn, LiGetMillis(), NO);
-        return;
-    }
-
-    if (usePcm) {
-        MLPcmHandleSample(conn, sampleData, sampleLength);
-        return;
-    }
-    if (useCompressed) {
-        MLCompressedHandleSample(conn, sampleData, sampleLength);
-        return;
-    }
-    
-    // The PCM and AC3 paths report from their own handlers; Opus has none.
-    MLAudioRxReportStats(conn, LiGetMillis(), NO);
-
-    decodeLen = opus_multistream_decode(conn->_opusDecoder, (unsigned char *)sampleData, sampleLength,
-                                        (short*)&conn->_audioCircularBuffer[conn->_audioBufferWriteIndex * conn->_audioBufferStride], conn->_audioSamplesPerFrame, 0);
-    if (decodeLen > 0) {
-        if (conn->_audioDecodeSampleCount == 0) {
-            Log(LOG_I, @"Audio decode primed: backend=%d sampleLength=%d decodedFrames=%d channels=%d samplesPerFrame=%d",
-                (int)conn->_audioRendererBackend,
-                sampleLength,
-                decodeLen,
-                conn->_channelCount,
-                conn->_audioSamplesPerFrame);
+        if (sampleData != NULL && sampleLength > 0 &&
+            __atomic_load_n(&conn->_audioAnyPacketSeen, __ATOMIC_RELAXED) == 0) {
+            __atomic_store_n(&conn->_audioAnyPacketSeen, 1, __ATOMIC_RELAXED);
         }
-        conn->_audioDecodeSampleCount++;
-        conn->_audioConsecutiveDecodeFailures = 0;
-        if (conn->_usingAudioFallbackDecoderConfig) {
-            conn->_audioFallbackDecodeSuccessCount++;
-            if ([conn attempt714PrimaryDecoderReprobeWithSampleData:sampleData
-                                                      sampleLength:sampleLength]) {
-                return;
+
+        int decodeLen;
+
+        if (!conn->_audioDecodeThreadPriorityRaised) {
+            int qosResult = pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+            if (qosResult == 0) {
+                Log(LOG_I, @"Audio decode thread QoS promoted: backend=%d",
+                    (int)conn->_audioRendererBackend);
+            } else {
+                Log(LOG_W, @"Audio decode thread QoS promotion failed: backend=%d error=%d",
+                    (int)conn->_audioRendererBackend,
+                    qosResult);
             }
+            conn->_audioDecodeThreadPriorityRaised = YES;
         }
 
-        // Apply volume adjustment to each audio sample
-        short* buffer = &conn->_audioCircularBuffer[conn->_audioBufferWriteIndex * conn->_audioBufferStride];
-        for (int i = 0; i < decodeLen * conn->_channelCount; i++) {
-            buffer[i] = (short)(buffer[i] * conn->_audioVolumeMultiplier);
+        // Passthrough frames never touch the ring, which nothing consumes then and
+        // which therefore sits full: they must be handled before the ring check.
+        if (useCompressed && __atomic_load_n(&conn->_audioPassthroughActive, __ATOMIC_ACQUIRE) != 0) {
+            MLCompressedHandleSample(conn, sampleData, sampleLength);
+            return;
         }
-        
-        // Use a full memory barrier to ensure the circular buffer is written before incrementing the index
-        __sync_synchronize();
-        
-        // This can race with the reader in the sample callback, however this is a benign
-        // race since we'll either read the original value of s_WriteIndex (which is safe,
-        // we just won't consider this sample) or the new value of s_WriteIndex
-        conn->_audioBufferWriteIndex = (conn->_audioBufferWriteIndex + 1) % conn->_audioBufferEntries;
-        __atomic_store_n(&conn->_lastAudioSampleMs, LiGetMillis(), __ATOMIC_RELAXED);
-    } else if (decodeLen < 0) {
-        conn->_audioDecodeFailureCount++;
-        conn->_audioConsecutiveDecodeFailures++;
 
-        if ([conn attempt714DecoderTopologyFallbackAfterDecodeError:decodeLen]) {
-            decodeLen = opus_multistream_decode(conn->_opusDecoder, (unsigned char *)sampleData, sampleLength,
-                                                (short*)&conn->_audioCircularBuffer[conn->_audioBufferWriteIndex * conn->_audioBufferStride], conn->_audioSamplesPerFrame, 0);
-            if (decodeLen > 0) {
-                Log(LOG_I, @"Audio decode recovered after 7.1.4 topology fallback: backend=%d sampleLength=%d decodedFrames=%d channels=%d samplesPerFrame=%d",
+        // Check if there is space for this sample in the buffer. Again, this can race
+        // but in the worst case, we'll not see the sample callback having consumed a sample.
+        // While no output is running (still starting, or retrying after a failure) nothing
+        // consumes, so the ring fills once and the rest is dropped here without blocking
+        // or logging; the output start discards that stale content.
+        if (conn->_audioBufferEntries == 0 || ((conn->_audioBufferWriteIndex + 1) % conn->_audioBufferEntries) == conn->_audioBufferReadIndex) {
+            // Counted so the ring line shows when the output side keeps the ring full, which
+            // is how audio is lost without any network loss (not logged per packet). Drops
+            // before the output runs are expected (the start discards that content).
+            if (conn->_audioOutputRunning) {
+                conn->_audioRingFullDrops++;
+            }
+            MLAudioRxReportStats(conn, LiGetMillis(), NO);
+            return;
+        }
+
+        if (usePcm) {
+            MLPcmHandleSample(conn, sampleData, sampleLength);
+            return;
+        }
+        if (useCompressed) {
+            MLCompressedHandleSample(conn, sampleData, sampleLength);
+            return;
+        }
+
+        // The PCM and AC3 paths report from their own handlers; Opus has none.
+        MLAudioRxReportStats(conn, LiGetMillis(), NO);
+
+        decodeLen = opus_multistream_decode(conn->_opusDecoder, (unsigned char *)sampleData, sampleLength,
+                                            (short*)&conn->_audioCircularBuffer[conn->_audioBufferWriteIndex * conn->_audioBufferStride], conn->_audioSamplesPerFrame, 0);
+        if (decodeLen > 0) {
+            if (conn->_audioDecodeSampleCount == 0) {
+                Log(LOG_I, @"Audio decode primed: backend=%d sampleLength=%d decodedFrames=%d channels=%d samplesPerFrame=%d",
                     (int)conn->_audioRendererBackend,
                     sampleLength,
                     decodeLen,
                     conn->_channelCount,
                     conn->_audioSamplesPerFrame);
-                conn->_audioDecodeSampleCount++;
-                conn->_audioConsecutiveDecodeFailures = 0;
-
-                short *buffer = &conn->_audioCircularBuffer[conn->_audioBufferWriteIndex * conn->_audioBufferStride];
-                for (int i = 0; i < decodeLen * conn->_channelCount; i++) {
-                    buffer[i] = (short)(buffer[i] * conn->_audioVolumeMultiplier);
-                }
-
-                __sync_synchronize();
-                conn->_audioBufferWriteIndex = (conn->_audioBufferWriteIndex + 1) % conn->_audioBufferEntries;
-                __atomic_store_n(&conn->_lastAudioSampleMs, LiGetMillis(), __ATOMIC_RELAXED);
-                return;
             }
-        }
+            conn->_audioDecodeSampleCount++;
+            conn->_audioConsecutiveDecodeFailures = 0;
+            if (conn->_usingAudioFallbackDecoderConfig) {
+                conn->_audioFallbackDecodeSuccessCount++;
+                if ([conn attempt714PrimaryDecoderReprobeWithSampleData:sampleData
+                                                          sampleLength:sampleLength]) {
+                    return;
+                }
+            }
 
-        if (conn->_audioDecodeFailureCount <= 5 || (conn->_audioDecodeFailureCount % 50) == 0) {
-            Log(LOG_W, @"Audio decode failed: backend=%d sampleLength=%d error=%d channels=%d samplesPerFrame=%d failures=%llu",
-                (int)conn->_audioRendererBackend,
-                sampleLength,
-                decodeLen,
-                conn->_channelCount,
-                conn->_audioSamplesPerFrame,
-                (unsigned long long)conn->_audioDecodeFailureCount);
+            // Apply volume adjustment to each audio sample
+            short* buffer = &conn->_audioCircularBuffer[conn->_audioBufferWriteIndex * conn->_audioBufferStride];
+            for (int i = 0; i < decodeLen * conn->_channelCount; i++) {
+                buffer[i] = (short)(buffer[i] * conn->_audioVolumeMultiplier);
+            }
+
+            // Use a full memory barrier to ensure the circular buffer is written before incrementing the index
+            __sync_synchronize();
+
+            // This can race with the reader in the sample callback, however this is a benign
+            // race since we'll either read the original value of s_WriteIndex (which is safe,
+            // we just won't consider this sample) or the new value of s_WriteIndex
+            conn->_audioBufferWriteIndex = (conn->_audioBufferWriteIndex + 1) % conn->_audioBufferEntries;
+            __atomic_store_n(&conn->_lastAudioSampleMs, LiGetMillis(), __ATOMIC_RELAXED);
+        } else if (decodeLen < 0) {
+            conn->_audioDecodeFailureCount++;
+            conn->_audioConsecutiveDecodeFailures++;
+
+            if ([conn attempt714DecoderTopologyFallbackAfterDecodeError:decodeLen]) {
+                decodeLen = opus_multistream_decode(conn->_opusDecoder, (unsigned char *)sampleData, sampleLength,
+                                                    (short*)&conn->_audioCircularBuffer[conn->_audioBufferWriteIndex * conn->_audioBufferStride], conn->_audioSamplesPerFrame, 0);
+                if (decodeLen > 0) {
+                    Log(LOG_I, @"Audio decode recovered after 7.1.4 topology fallback: backend=%d sampleLength=%d decodedFrames=%d channels=%d samplesPerFrame=%d",
+                        (int)conn->_audioRendererBackend,
+                        sampleLength,
+                        decodeLen,
+                        conn->_channelCount,
+                        conn->_audioSamplesPerFrame);
+                    conn->_audioDecodeSampleCount++;
+                    conn->_audioConsecutiveDecodeFailures = 0;
+
+                    short *buffer = &conn->_audioCircularBuffer[conn->_audioBufferWriteIndex * conn->_audioBufferStride];
+                    for (int i = 0; i < decodeLen * conn->_channelCount; i++) {
+                        buffer[i] = (short)(buffer[i] * conn->_audioVolumeMultiplier);
+                    }
+
+                    __sync_synchronize();
+                    conn->_audioBufferWriteIndex = (conn->_audioBufferWriteIndex + 1) % conn->_audioBufferEntries;
+                    __atomic_store_n(&conn->_lastAudioSampleMs, LiGetMillis(), __ATOMIC_RELAXED);
+                    return;
+                }
+            }
+
+            if (conn->_audioDecodeFailureCount <= 5 || (conn->_audioDecodeFailureCount % 50) == 0) {
+                Log(LOG_W, @"Audio decode failed: backend=%d sampleLength=%d error=%d channels=%d samplesPerFrame=%d failures=%llu",
+                    (int)conn->_audioRendererBackend,
+                    sampleLength,
+                    decodeLen,
+                    conn->_channelCount,
+                    conn->_audioSamplesPerFrame,
+                    (unsigned long long)conn->_audioDecodeFailureCount);
+            }
         }
     }
 }
@@ -4204,14 +4204,16 @@ void ClConnectionStarted(void)
 
 void ClSetHdrMode(bool enabled, void *hdrMetadata)
 {
-    // The metadata also arrives with the callback, but it is read from the
-    // control context so every update goes through the same accessor.
-    (void)hdrMetadata;
-    Connection *connection = CurrentConnection();
-    if (connection == nil) return;
-    SS_HDR_METADATA metadata = {0};
-    BOOL hasMetadata = enabled && LiGetHdrMetadataCtx(&connection->_connectionContext.controlContext, &metadata);
-    [ConnectionGetRendererSnapshot(connection) updateHostHDRMode:enabled metadata:hasMetadata ? &metadata : NULL];
+    @autoreleasepool {
+        // The metadata also arrives with the callback, but it is read from the
+        // control context so every update goes through the same accessor.
+        (void)hdrMetadata;
+        Connection *connection = CurrentConnection();
+        if (connection == nil) return;
+        SS_HDR_METADATA metadata = {0};
+        BOOL hasMetadata = enabled && LiGetHdrMetadataCtx(&connection->_connectionContext.controlContext, &metadata);
+        [ConnectionGetRendererSnapshot(connection) updateHostHDRMode:enabled metadata:hasMetadata ? &metadata : NULL];
+    }
 }
 
 void ClConnectionTerminated(int errorCode)
@@ -4237,200 +4239,228 @@ void ClConnectionTerminated(int errorCode)
 
 void ClLogMessage(const char* format, ...)
 {
-    static uint64_t lastDropLogTime = 0;
-    static int accumulatedDropCount = 0;
-    
-    // Simple heuristic to detect dropped frame logs from common-c
-    bool isDropLog = (strstr(format, "Network dropped") != NULL);
-    bool isHighFrequencyDiagnostic = (strstr(format, "[inputdiag]") != NULL);
+    @autoreleasepool {
+        static uint64_t lastDropLogTime = 0;
+        static int accumulatedDropCount = 0;
 
-    if (isDropLog) {
-        accumulatedDropCount++;
-        uint64_t now = LiGetMillis();
-        if (now - lastDropLogTime < 1000) {
-            return; // Suppress this log
+        // Simple heuristic to detect dropped frame logs from common-c
+        bool isDropLog = (strstr(format, "Network dropped") != NULL);
+        bool isHighFrequencyDiagnostic = (strstr(format, "[inputdiag]") != NULL);
+
+        if (isDropLog) {
+            accumulatedDropCount++;
+            uint64_t now = LiGetMillis();
+            if (now - lastDropLogTime < 1000) {
+                return; // Suppress this log
+            }
+            lastDropLogTime = now;
         }
-        lastDropLogTime = now;
-    }
 
-    LogLevel derivedLevel = isDropLog ? LOG_W : (isHighFrequencyDiagnostic ? LOG_D : LOG_I);
+        LogLevel derivedLevel = isDropLog ? LOG_W : (isHighFrequencyDiagnostic ? LOG_D : LOG_I);
 
-    // The logger decides what is kept (level, input diagnostics) and writes the file, stderr and
-    // in-app copies on its own queue; this callback only formats the text. Skip even that when the
-    // line would be dropped.
-    bool wanted = (!isHighFrequencyDiagnostic || LoggerIsInputDiagnosticsEnabled()) && LoggerWouldLog(derivedLevel);
-    if (wanted) {
-        va_list va;
-        va_start(va, format);
+        // The logger decides what is kept (level, input diagnostics) and writes the file, stderr and
+        // in-app copies on its own queue; this callback only formats the text. Skip even that when the
+        // line would be dropped.
+        bool wanted = (!isHighFrequencyDiagnostic || LoggerIsInputDiagnosticsEnabled()) && LoggerWouldLog(derivedLevel);
+        if (wanted) {
+            va_list va;
+            va_start(va, format);
 
-        va_list formatArgs;
-        va_copy(formatArgs, va);
-        char stackBuffer[2048];
-        int requiredLength = vsnprintf(stackBuffer, sizeof(stackBuffer), format, formatArgs);
-        va_end(formatArgs);
+            va_list formatArgs;
+            va_copy(formatArgs, va);
+            char stackBuffer[2048];
+            int requiredLength = vsnprintf(stackBuffer, sizeof(stackBuffer), format, formatArgs);
+            va_end(formatArgs);
 
-        NSString *formattedLine = nil;
-        if (requiredLength >= 0 && requiredLength < (int)sizeof(stackBuffer)) {
-            formattedLine = [NSString stringWithUTF8String:stackBuffer];
-        } else if (requiredLength >= (int)sizeof(stackBuffer)) {
-            size_t heapLength = (size_t)requiredLength + 1;
-            char *heapBuffer = malloc(heapLength);
-            if (heapBuffer != NULL) {
-                va_list heapArgs;
-                va_copy(heapArgs, va);
-                vsnprintf(heapBuffer, heapLength, format, heapArgs);
-                va_end(heapArgs);
-                formattedLine = [NSString stringWithUTF8String:heapBuffer];
-                free(heapBuffer);
+            NSString *formattedLine = nil;
+            if (requiredLength >= 0 && requiredLength < (int)sizeof(stackBuffer)) {
+                formattedLine = [NSString stringWithUTF8String:stackBuffer];
+            } else if (requiredLength >= (int)sizeof(stackBuffer)) {
+                size_t heapLength = (size_t)requiredLength + 1;
+                char *heapBuffer = malloc(heapLength);
+                if (heapBuffer != NULL) {
+                    va_list heapArgs;
+                    va_copy(heapArgs, va);
+                    vsnprintf(heapBuffer, heapLength, format, heapArgs);
+                    va_end(heapArgs);
+                    formattedLine = [NSString stringWithUTF8String:heapBuffer];
+                    free(heapBuffer);
+                }
+            }
+
+            va_end(va);
+
+            if (formattedLine.length > 0) {
+                NSString *trimmedLine = [formattedLine stringByTrimmingCharactersInSet:[NSCharacterSet newlineCharacterSet]];
+                if (trimmedLine.length > 0) {
+                    LoggerPersistMessage(derivedLevel, trimmedLine);
+                }
             }
         }
 
-        va_end(va);
-
-        if (formattedLine.length > 0) {
-            NSString *trimmedLine = [formattedLine stringByTrimmingCharactersInSet:[NSCharacterSet newlineCharacterSet]];
-            if (trimmedLine.length > 0) {
-                LoggerPersistMessage(derivedLevel, trimmedLine);
-            }
+        if (isDropLog && accumulatedDropCount > 1) {
+            LogMessage(LOG_W, [NSString stringWithFormat:@"(and %d more dropped frame messages suppressed)", accumulatedDropCount - 1]);
+            accumulatedDropCount = 0;
         }
-    }
-
-    if (isDropLog && accumulatedDropCount > 1) {
-        LogMessage(LOG_W, [NSString stringWithFormat:@"(and %d more dropped frame messages suppressed)", accumulatedDropCount - 1]);
-        accumulatedDropCount = 0;
     }
 }
 
 void ClRumble(unsigned short controllerNumber, unsigned short lowFreqMotor, unsigned short highFreqMotor)
 {
-    Connection *conn = CurrentConnection();
-    id<ConnectionCallbacks> callbacks = ConnectionGetCallbacksSnapshot(conn);
-    if (callbacks) {
-        [callbacks rumble:controllerNumber lowFreqMotor:lowFreqMotor highFreqMotor:highFreqMotor];
+    @autoreleasepool {
+        Connection *conn = CurrentConnection();
+        id<ConnectionCallbacks> callbacks = ConnectionGetCallbacksSnapshot(conn);
+        if (callbacks) {
+            [callbacks rumble:controllerNumber lowFreqMotor:lowFreqMotor highFreqMotor:highFreqMotor];
+        }
     }
 }
 
 void ClRumbleTriggers(uint16_t controllerNumber, uint16_t leftTriggerMotor, uint16_t rightTriggerMotor)
 {
-    Connection *conn = CurrentConnection();
-    id<ConnectionCallbacks> callbacks = ConnectionGetCallbacksSnapshot(conn);
-    if (callbacks != nil && [callbacks respondsToSelector:@selector(rumbleTriggers:leftTriggerMotor:rightTriggerMotor:)]) {
-        [callbacks rumbleTriggers:controllerNumber leftTriggerMotor:leftTriggerMotor rightTriggerMotor:rightTriggerMotor];
+    @autoreleasepool {
+        Connection *conn = CurrentConnection();
+        id<ConnectionCallbacks> callbacks = ConnectionGetCallbacksSnapshot(conn);
+        if (callbacks != nil && [callbacks respondsToSelector:@selector(rumbleTriggers:leftTriggerMotor:rightTriggerMotor:)]) {
+            [callbacks rumbleTriggers:controllerNumber leftTriggerMotor:leftTriggerMotor rightTriggerMotor:rightTriggerMotor];
+        }
     }
 }
 
 void ClSetControllerLED(uint16_t controllerNumber, uint8_t red, uint8_t green, uint8_t blue)
 {
-    Connection *conn = CurrentConnection();
-    id<ConnectionCallbacks> callbacks = ConnectionGetCallbacksSnapshot(conn);
-    if (callbacks != nil && [callbacks respondsToSelector:@selector(setControllerLED:red:green:blue:)]) {
-        [callbacks setControllerLED:controllerNumber red:red green:green blue:blue];
+    @autoreleasepool {
+        Connection *conn = CurrentConnection();
+        id<ConnectionCallbacks> callbacks = ConnectionGetCallbacksSnapshot(conn);
+        if (callbacks != nil && [callbacks respondsToSelector:@selector(setControllerLED:red:green:blue:)]) {
+            [callbacks setControllerLED:controllerNumber red:red green:green blue:blue];
+        }
     }
 }
 
 void ClSetAdaptiveTriggers(uint16_t controllerNumber, uint8_t eventFlags, uint8_t typeLeft, uint8_t typeRight,
                            uint8_t *left, uint8_t *right)
 {
-    Connection *conn = CurrentConnection();
-    id<ConnectionCallbacks> callbacks = ConnectionGetCallbacksSnapshot(conn);
-    if (callbacks != nil && [callbacks respondsToSelector:@selector(setAdaptiveTriggers:eventFlags:typeLeft:typeRight:left:right:)]) {
-        [callbacks setAdaptiveTriggers:controllerNumber eventFlags:eventFlags typeLeft:typeLeft typeRight:typeRight left:left right:right];
+    @autoreleasepool {
+        Connection *conn = CurrentConnection();
+        id<ConnectionCallbacks> callbacks = ConnectionGetCallbacksSnapshot(conn);
+        if (callbacks != nil && [callbacks respondsToSelector:@selector(setAdaptiveTriggers:eventFlags:typeLeft:typeRight:left:right:)]) {
+            [callbacks setAdaptiveTriggers:controllerNumber eventFlags:eventFlags typeLeft:typeLeft typeRight:typeRight left:left right:right];
+        }
     }
 }
 
 void ClDs5OutputExtension(const LI_DS5_OUTPUT_EXTENSION *output)
 {
-    Connection *conn = CurrentConnection();
-    id<ConnectionCallbacks> callbacks = ConnectionGetCallbacksSnapshot(conn);
-    if (callbacks != nil && output != NULL &&
-        [callbacks respondsToSelector:@selector(ds5OutputExtension:)]) {
-        [callbacks ds5OutputExtension:output];
+    @autoreleasepool {
+        Connection *conn = CurrentConnection();
+        id<ConnectionCallbacks> callbacks = ConnectionGetCallbacksSnapshot(conn);
+        if (callbacks != nil && output != NULL &&
+            [callbacks respondsToSelector:@selector(ds5OutputExtension:)]) {
+            [callbacks ds5OutputExtension:output];
+        }
     }
 }
 
 void ClDs5HapticsIrV2(const LI_DS5_HAPTICS_IR_FRAME_V2 *frame) {
-    Connection *conn = CurrentConnection();
-    id<ConnectionCallbacks> callbacks = ConnectionGetCallbacksSnapshot(conn);
-    if (frame != NULL && [callbacks respondsToSelector:@selector(ds5HapticsIrV2:)]) {
-        [callbacks ds5HapticsIrV2:frame];
+    @autoreleasepool {
+        Connection *conn = CurrentConnection();
+        id<ConnectionCallbacks> callbacks = ConnectionGetCallbacksSnapshot(conn);
+        if (frame != NULL && [callbacks respondsToSelector:@selector(ds5HapticsIrV2:)]) {
+            [callbacks ds5HapticsIrV2:frame];
+        }
     }
 }
 
 void ClDs5HapticsPcm(const LI_DS5_HAPTICS_PCM_FRAME *frame)
 {
-    Connection *conn = CurrentConnection();
-    id<ConnectionCallbacks> callbacks = ConnectionGetCallbacksSnapshot(conn);
-    if (callbacks != nil && frame != NULL &&
-        [callbacks respondsToSelector:@selector(ds5HapticsPcm:)]) {
-        [callbacks ds5HapticsPcm:frame];
+    @autoreleasepool {
+        Connection *conn = CurrentConnection();
+        id<ConnectionCallbacks> callbacks = ConnectionGetCallbacksSnapshot(conn);
+        if (callbacks != nil && frame != NULL &&
+            [callbacks respondsToSelector:@selector(ds5HapticsPcm:)]) {
+            [callbacks ds5HapticsPcm:frame];
+        }
     }
 }
 
 void ClSetMotionEventState(uint16_t controllerNumber, uint8_t motionType, uint16_t reportRateHz)
 {
-    Connection *conn = CurrentConnection();
-    id<ConnectionCallbacks> callbacks = ConnectionGetCallbacksSnapshot(conn);
-    if (callbacks != nil && [callbacks respondsToSelector:@selector(setMotionEventState:motionType:reportRateHz:)]) {
-        [callbacks setMotionEventState:controllerNumber motionType:motionType reportRateHz:reportRateHz];
+    @autoreleasepool {
+        Connection *conn = CurrentConnection();
+        id<ConnectionCallbacks> callbacks = ConnectionGetCallbacksSnapshot(conn);
+        if (callbacks != nil && [callbacks respondsToSelector:@selector(setMotionEventState:motionType:reportRateHz:)]) {
+            [callbacks setMotionEventState:controllerNumber motionType:motionType reportRateHz:reportRateHz];
+        }
     }
 }
 
 void ClConnectionStatusUpdate(int status)
 {
-    Connection *conn = CurrentConnection();
-    id<ConnectionCallbacks> callbacks = ConnectionGetCallbacksSnapshot(conn);
-    if (callbacks) {
-        [callbacks connectionStatusUpdate:status];
+    @autoreleasepool {
+        Connection *conn = CurrentConnection();
+        id<ConnectionCallbacks> callbacks = ConnectionGetCallbacksSnapshot(conn);
+        if (callbacks) {
+            [callbacks connectionStatusUpdate:status];
+        }
     }
 }
 
 void ClClipboardItemReceived(const LI_CLIPBOARD_ITEM *item)
 {
-    Connection *conn = CurrentConnection();
-    id<ConnectionCallbacks> callbacks = ConnectionGetCallbacksSnapshot(conn);
+    @autoreleasepool {
+        Connection *conn = CurrentConnection();
+        id<ConnectionCallbacks> callbacks = ConnectionGetCallbacksSnapshot(conn);
 
-    Log(LOG_I, @"Clipboard item received: type=%u length=%u flags=0x%x itemId=%llu mime=%s name=%s",
-        item != NULL ? item->type : 0,
-        item != NULL ? item->length : 0,
-        item != NULL ? item->flags : 0,
-        item != NULL ? item->itemId : 0,
-        item != NULL && item->mimeType != NULL ? item->mimeType : "",
-        item != NULL && item->name != NULL ? item->name : "");
+        Log(LOG_I, @"Clipboard item received: type=%u length=%u flags=0x%x itemId=%llu mime=%s name=%s",
+            item != NULL ? item->type : 0,
+            item != NULL ? item->length : 0,
+            item != NULL ? item->flags : 0,
+            item != NULL ? item->itemId : 0,
+            item != NULL && item->mimeType != NULL ? item->mimeType : "",
+            item != NULL && item->name != NULL ? item->name : "");
 
-    if (callbacks != nil &&
-        [callbacks respondsToSelector:@selector(clipboardItemReceived:)]) {
-        [callbacks clipboardItemReceived:item];
+        if (callbacks != nil &&
+            [callbacks respondsToSelector:@selector(clipboardItemReceived:)]) {
+            [callbacks clipboardItemReceived:item];
+        }
     }
 }
 
 void ClResolutionChanged(uint32_t width, uint32_t height)
 {
-    Connection *conn = CurrentConnection();
-    id<ConnectionCallbacks> callbacks = ConnectionGetCallbacksSnapshot(conn);
-    Log(LOG_I, @"[live] Host resolution changed: %ux%u", width, height);
-    if (callbacks != nil &&
-        [callbacks respondsToSelector:@selector(streamResolutionChanged:height:)]) {
-        [callbacks streamResolutionChanged:width height:height];
+    @autoreleasepool {
+        Connection *conn = CurrentConnection();
+        id<ConnectionCallbacks> callbacks = ConnectionGetCallbacksSnapshot(conn);
+        Log(LOG_I, @"[live] Host resolution changed: %ux%u", width, height);
+        if (callbacks != nil &&
+            [callbacks respondsToSelector:@selector(streamResolutionChanged:height:)]) {
+            [callbacks streamResolutionChanged:width height:height];
+        }
     }
 }
 
 void ClRemoteTextContext(const LI_REMOTE_TEXT_CONTEXT *context)
 {
-    Connection *conn = CurrentConnection();
-    id<ConnectionCallbacks> callbacks = ConnectionGetCallbacksSnapshot(conn);
-    if (callbacks != nil && context != NULL &&
-        [callbacks respondsToSelector:@selector(remoteTextContextUpdated:)]) {
-        [callbacks remoteTextContextUpdated:context];
+    @autoreleasepool {
+        Connection *conn = CurrentConnection();
+        id<ConnectionCallbacks> callbacks = ConnectionGetCallbacksSnapshot(conn);
+        if (callbacks != nil && context != NULL &&
+            [callbacks respondsToSelector:@selector(remoteTextContextUpdated:)]) {
+            [callbacks remoteTextContextUpdated:context];
+        }
     }
 }
 
 void ClClipboardDataReceived(const uint8_t *data, uint32_t length)
 {
-    Connection *conn = CurrentConnection();
-    id<ConnectionCallbacks> callbacks = ConnectionGetCallbacksSnapshot(conn);
-    if (callbacks != nil &&
-        [callbacks respondsToSelector:@selector(clipboardDataReceived:length:)]) {
-        [callbacks clipboardDataReceived:data length:length];
+    @autoreleasepool {
+        Connection *conn = CurrentConnection();
+        id<ConnectionCallbacks> callbacks = ConnectionGetCallbacksSnapshot(conn);
+        if (callbacks != nil &&
+            [callbacks respondsToSelector:@selector(clipboardDataReceived:length:)]) {
+            [callbacks clipboardDataReceived:data length:length];
+        }
     }
 }
 
@@ -5609,98 +5639,100 @@ static void ConnectionForgetMainThreadContext(Connection *conn) {
     @try {
         // Pass nil format to receive audio in the hardware's native format.
         [input installTapOnBus:0 bufferSize:(AVAudioFrameCount)(micFrameSize * (hwFormat.sampleRate / micSampleRate + 1)) format:nil block:^(AVAudioPCMBuffer* buffer, AVAudioTime* when) {
-            __strong typeof(self) strongSelf = weakSelf;
-            if (strongSelf == nil || !strongSelf->_streamConfig.enableMic) {
-                return;
-            }
-
-            NSData* chunk = nil;
-
-            if (directConvert) {
-                // Direct Float32 → Int16 conversion (bypasses AVAudioConverter entirely)
-                const float* srcFloat = buffer.floatChannelData ? buffer.floatChannelData[0] : NULL;
-                AVAudioFrameCount srcFrames = buffer.frameLength;
-                if (srcFloat == NULL || srcFrames == 0) {
+            @autoreleasepool {
+                __strong typeof(self) strongSelf = weakSelf;
+                if (strongSelf == nil || !strongSelf->_streamConfig.enableMic) {
                     return;
                 }
 
-                NSMutableData* pcmData = [NSMutableData dataWithLength:srcFrames * sizeof(int16_t)];
-                int16_t* dst = (int16_t*)pcmData.mutableBytes;
-                float maxAbs = 0.0f;
-                for (AVAudioFrameCount i = 0; i < srcFrames; i++) {
-                    float raw = srcFloat[i];
-                    float absVal = raw < 0 ? -raw : raw;
-                    if (absVal > maxAbs) maxAbs = absVal;
-                    float s = raw * 32767.0f;
-                    if (s > 32767.0f) s = 32767.0f;
-                    else if (s < -32768.0f) s = -32768.0f;
-                    dst[i] = (int16_t)s;
-                }
-                // Log amplitude of first 10 buffers to verify real audio
-                if (micAmplitudeLogCount < 10) {
-                    micAmplitudeLogCount++;
-                    Log(LOG_I, @"Mic amplitude [%d]: maxAbs=%.6f frames=%u (Int16 max=%d)",
-                        micAmplitudeLogCount, maxAbs, (unsigned)srcFrames, (int)(maxAbs * 32767.0f));
-                }
-                chunk = pcmData;
-            } else {
-                // Use AVAudioConverter for sample rate conversion
-                AVAudioConverter* converter = strongSelf.micConverter;
-                AVAudioFormat* outFmt = strongSelf.micOutputFormat;
-                if (converter == nil || outFmt == nil) {
-                    return;
-                }
+                NSData* chunk = nil;
 
-                AVAudioFrameCount outputFrames = (AVAudioFrameCount)(buffer.frameLength * micSampleRate / hwFormat.sampleRate) + 1;
-                AVAudioPCMBuffer* converted = [[AVAudioPCMBuffer alloc] initWithPCMFormat:outFmt frameCapacity:outputFrames];
-                if (converted == nil) {
-                    return;
-                }
-
-                __block BOOL inputConsumed = NO;
-                NSError* convErr = nil;
-                [converter convertToBuffer:converted error:&convErr withInputFromBlock:^AVAudioBuffer* _Nullable(AVAudioFrameCount inNumberOfPackets, AVAudioConverterInputStatus* _Nonnull outStatus) {
-                    if (inputConsumed) {
-                        *outStatus = AVAudioConverterInputStatus_NoDataNow;
-                        return nil;
+                if (directConvert) {
+                    // Direct Float32 → Int16 conversion (bypasses AVAudioConverter entirely)
+                    const float* srcFloat = buffer.floatChannelData ? buffer.floatChannelData[0] : NULL;
+                    AVAudioFrameCount srcFrames = buffer.frameLength;
+                    if (srcFloat == NULL || srcFrames == 0) {
+                        return;
                     }
-                    inputConsumed = YES;
-                    *outStatus = AVAudioConverterInputStatus_HaveData;
-                    return buffer;
-                }];
 
-                if (convErr != nil || converted.frameLength == 0) {
-                    if (!micDataLogged) {
-                        Log(LOG_W, @"AVAudioConverter error: %@ (frames=%u)", convErr, (unsigned)converted.frameLength);
-                        micDataLogged = YES;
+                    NSMutableData* pcmData = [NSMutableData dataWithLength:srcFrames * sizeof(int16_t)];
+                    int16_t* dst = (int16_t*)pcmData.mutableBytes;
+                    float maxAbs = 0.0f;
+                    for (AVAudioFrameCount i = 0; i < srcFrames; i++) {
+                        float raw = srcFloat[i];
+                        float absVal = raw < 0 ? -raw : raw;
+                        if (absVal > maxAbs) maxAbs = absVal;
+                        float s = raw * 32767.0f;
+                        if (s > 32767.0f) s = 32767.0f;
+                        else if (s < -32768.0f) s = -32768.0f;
+                        dst[i] = (int16_t)s;
                     }
+                    // Log amplitude of first 10 buffers to verify real audio
+                    if (micAmplitudeLogCount < 10) {
+                        micAmplitudeLogCount++;
+                        Log(LOG_I, @"Mic amplitude [%d]: maxAbs=%.6f frames=%u (Int16 max=%d)",
+                            micAmplitudeLogCount, maxAbs, (unsigned)srcFrames, (int)(maxAbs * 32767.0f));
+                    }
+                    chunk = pcmData;
+                } else {
+                    // Use AVAudioConverter for sample rate conversion
+                    AVAudioConverter* converter = strongSelf.micConverter;
+                    AVAudioFormat* outFmt = strongSelf.micOutputFormat;
+                    if (converter == nil || outFmt == nil) {
+                        return;
+                    }
+
+                    AVAudioFrameCount outputFrames = (AVAudioFrameCount)(buffer.frameLength * micSampleRate / hwFormat.sampleRate) + 1;
+                    AVAudioPCMBuffer* converted = [[AVAudioPCMBuffer alloc] initWithPCMFormat:outFmt frameCapacity:outputFrames];
+                    if (converted == nil) {
+                        return;
+                    }
+
+                    __block BOOL inputConsumed = NO;
+                    NSError* convErr = nil;
+                    [converter convertToBuffer:converted error:&convErr withInputFromBlock:^AVAudioBuffer* _Nullable(AVAudioFrameCount inNumberOfPackets, AVAudioConverterInputStatus* _Nonnull outStatus) {
+                        if (inputConsumed) {
+                            *outStatus = AVAudioConverterInputStatus_NoDataNow;
+                            return nil;
+                        }
+                        inputConsumed = YES;
+                        *outStatus = AVAudioConverterInputStatus_HaveData;
+                        return buffer;
+                    }];
+
+                    if (convErr != nil || converted.frameLength == 0) {
+                        if (!micDataLogged) {
+                            Log(LOG_W, @"AVAudioConverter error: %@ (frames=%u)", convErr, (unsigned)converted.frameLength);
+                            micDataLogged = YES;
+                        }
+                        return;
+                    }
+
+                    const AudioBufferList* abl = converted.audioBufferList;
+                    if (abl == NULL || abl->mNumberBuffers < 1) {
+                        return;
+                    }
+                    const AudioBuffer ab = abl->mBuffers[0];
+                    if (ab.mData == NULL || ab.mDataByteSize == 0) {
+                        return;
+                    }
+                    chunk = [NSData dataWithBytes:ab.mData length:(NSUInteger)ab.mDataByteSize];
+                }
+
+                if (chunk == nil || chunk.length == 0) {
                     return;
                 }
 
-                const AudioBufferList* abl = converted.audioBufferList;
-                if (abl == NULL || abl->mNumberBuffers < 1) {
-                    return;
+                if (!micDataLogged) {
+                    Log(LOG_I, @"Microphone PCM data flowing: %lu bytes per tap callback", (unsigned long)chunk.length);
+                    micDataLogged = YES;
                 }
-                const AudioBuffer ab = abl->mBuffers[0];
-                if (ab.mData == NULL || ab.mDataByteSize == 0) {
-                    return;
-                }
-                chunk = [NSData dataWithBytes:ab.mData length:(NSUInteger)ab.mDataByteSize];
-            }
 
-            if (chunk == nil || chunk.length == 0) {
-                return;
+                dispatch_async(strongSelf->_micQueue, ^{
+                    [strongSelf->_micPcmQueue appendData:chunk];
+                    [strongSelf drainMicPcmAndSend];
+                });
             }
-
-            if (!micDataLogged) {
-                Log(LOG_I, @"Microphone PCM data flowing: %lu bytes per tap callback", (unsigned long)chunk.length);
-                micDataLogged = YES;
-            }
-
-            dispatch_async(strongSelf->_micQueue, ^{
-                [strongSelf->_micPcmQueue appendData:chunk];
-                [strongSelf drainMicPcmAndSend];
-            });
         }];
     } @catch (NSException* exception) {
         Log(LOG_W, @"Failed to install microphone tap: %@ - %@", exception.name, exception.reason);
