@@ -694,6 +694,9 @@ static const double MOUSE_SPEED_DIVISOR = 2.5;
     NSTimer *_controllerMaintenanceTimer;
     NSTimer *_controllerScanTimer;
     BOOL _dualSenseOnly;
+    // Non-DualSense pads GameController took because the HID driver did not (#139), and how many scans each has waited.
+    NSHashTable<GCController *> *_hidFallbackPads;
+    NSMapTable<GCController *, NSNumber *> *_unclaimedScans;
     NSUInteger _lastScanSignature;
     CFAbsoluteTime _lastScanLog;
     NSUInteger _maintenanceTicks;
@@ -3288,13 +3291,43 @@ static NSInteger PadAudioDefault(NSString *key, NSInteger fallback, NSInteger lo
     return [NSString stringWithFormat:@"%@|%@", controller.vendorName ?: @"", controller.productCategory ?: @""];
 }
 
-- (BOOL)acceptsGCController:(GCController *)controller {
-    if (controller == nil || ![ControllerSupport isSupportedGamepad:controller]) return NO;
-    if (!_dualSenseOnly) return YES;
+- (BOOL)isDualSenseGCController:(GCController *)controller {
     if (@available(macOS 11.0, *)) {
         return [controller.extendedGamepad isKindOfClass:[GCDualSenseGamepad class]];
     }
     return NO;
+}
+
+- (BOOL)acceptsGCController:(GCController *)controller {
+    if (controller == nil || ![ControllerSupport isSupportedGamepad:controller]) return NO;
+    if (!_dualSenseOnly) return YES;
+    // A pad GameController took over from the HID driver (see considerHIDFallbackForGCController:) stays accepted.
+    return [self isDualSenseGCController:controller] || [_hidFallbackPads containsObject:controller];
+}
+
+// In HID-driver mode a pad that is not a DualSense belongs to the HID driver, which only parses some report layouts.
+// When it has said nothing for a few scans the pad is taken by GameController instead of being dropped by both (#139).
+// Called once a second from the pad scan for every listed pad that is not accepted yet.
+- (void)considerHIDFallbackForGCController:(GCController *)controller {
+    if (controller == nil || ![ControllerSupport isSupportedGamepad:controller] || !_dualSenseOnly) return;
+    if ([self acceptsGCController:controller]) return;
+    if (_hidFallbackPads == nil) _hidFallbackPads = [NSHashTable weakObjectsHashTable];
+    if (_unclaimedScans == nil) _unclaimedScans = [NSMapTable weakToStrongObjectsMapTable];
+    const BOOL hidSeen = self.hidReportSeenProvider != nil && self.hidReportSeenProvider();
+    const unsigned scans = (unsigned)[_unclaimedScans objectForKey:controller].unsignedIntegerValue;
+    const ds5_gc_pad_route route = ds5_gc_pad_route_for(true, false, hidSeen, scans);
+    if (route == DS5_GC_PAD_WAIT) {
+        [_unclaimedScans setObject:@(scans + 1) forKey:controller];
+        return;
+    }
+    if (route == DS5_GC_PAD_LEAVE_TO_HID) {
+        [_unclaimedScans setObject:@0 forKey:controller];
+        return;
+    }
+    Log(LOG_W, @"[controller-fallback] taking GameController pad vendor=%@ category=%@: the HID driver delivered no report for it in %u scans (HID reports seen=%d)",
+        controller.vendorName ?: @"?", controller.productCategory ?: @"?", scans, hidSeen ? 1 : 0);
+    [_hidFallbackPads addObject:controller];
+    [self attachGCController:controller via:@"hid-fallback"];
 }
 
 - (BOOL)hasPlayer:(unsigned short)player {
@@ -3306,7 +3339,7 @@ static NSInteger PadAudioDefault(NSString *key, NSInteger fallback, NSInteger lo
 // The one path every new pad takes, whichever way it was noticed (notification or scan).
 - (void)attachGCController:(GCController *)controller via:(NSString *)via {
     if (![self acceptsGCController:controller]) {
-        // Ignore micro gamepads and motion controllers, and every pad that is not a DualSense while the HID driver owns them
+        // Ignore micro gamepads and motion controllers, and a pad that is not a DualSense while the HID driver delivers for it
         return;
     }
     if ([self limeControllerForGC:controller] != nil) return;
@@ -3332,7 +3365,10 @@ static NSInteger PadAudioDefault(NSString *key, NSInteger fallback, NSInteger lo
     for (GCController *controller in [GCController controllers]) {
         listed++;
         signature = signature * 31u + (NSUInteger)controller.hash;
-        if (![self acceptsGCController:controller]) continue;
+        if (![self acceptsGCController:controller]) {
+            [self considerHIDFallbackForGCController:controller];
+            continue;
+        }
         if ([self limeControllerForGC:controller] == nil) {
             [self attachGCController:controller via:@"scan"];
         }
@@ -3342,8 +3378,9 @@ static NSInteger PadAudioDefault(NSString *key, NSInteger fallback, NSInteger lo
     if (signature != _lastScanSignature || now - _lastScanLog >= 30.0) {
         _lastScanSignature = signature;
         _lastScanLog = now;
-        Log(LOG_I, @"[controller-scan] GameController lists %lu pad(s), %lu assigned, raw HID device present=%d, DualSense-only=%d",
-            (unsigned long)listed, (unsigned long)_controllers.count, _rawHID.hasDevice ? 1 : 0, _dualSenseOnly ? 1 : 0);
+        Log(LOG_I, @"[controller-scan] GameController lists %lu pad(s), %lu assigned, raw HID device present=%d, DualSense-only=%d, HID reports seen=%d",
+            (unsigned long)listed, (unsigned long)_controllers.count, _rawHID.hasDevice ? 1 : 0, _dualSenseOnly ? 1 : 0,
+            (self.hidReportSeenProvider != nil && self.hidReportSeenProvider()) ? 1 : 0);
     }
 }
 

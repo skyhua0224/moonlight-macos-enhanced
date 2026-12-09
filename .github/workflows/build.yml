@@ -131,6 +131,13 @@ jobs:
         sh tests/key-routing/run.sh
         python3 tests/key-repeat/run.py
 
+    # With the HID driver a pad it cannot parse (an Xbox pad over Bluetooth LE) must be taken by GameController, not dropped.
+    - name: Controller routing tests
+      if: matrix.variant == 'arm64'
+      run: |
+        sh tests/ds5-presence/run.sh
+        python3 tests/gc-pad-route/run.py
+
     - name: Stream disconnect confirmation policy
       if: matrix.variant == 'arm64'
       run: sh tests/disconnect-confirmation/run.sh

@@ -1879,6 +1879,8 @@ highFreqMotor:(unsigned short)highFreqMotor {
         self.controllerSupport = [[ControllerSupport alloc] initWithConfig:streamConfig presenceDelegate:self];
     }
     self.hidSupport = [[HIDSupport alloc] init:self.app.host];
+    __weak StreamViewController *hidReportOwner = self;
+    self.controllerSupport.hidReportSeenProvider = ^BOOL{ return hidReportOwner.hidSupport.hidGamepadReportSeen; };
     [self configurePrecisionTouchpadInput];
     [self configureDirectTouchInputWithVideoWidth:streamConfig.width height:streamConfig.height stretch:streamConfig.stretchToFill];
     [self refreshTextInputConfiguration];

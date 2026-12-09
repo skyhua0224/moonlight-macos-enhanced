@@ -79,6 +79,9 @@
 - (void)cleanup;
 // YES while ControllerSupport only takes DualSense pads (the HID driver owns every other pad).
 @property(nonatomic, readonly) BOOL dualSenseOnly;
+// Asked from the 1 s pad scan: has the HID driver parsed a report from a real pad? When it has, a pad that is not a
+// DualSense stays with it; when it has not, the pad is taken by GameController after a few scans (#139).
+@property(nonatomic, copy, nullable) BOOL (^hidReportSeenProvider)(void);
 // Whether a pad is assigned to this player number.
 - (BOOL)hasPlayer:(unsigned short)player;
 - (void)setGamepadMouseModeLongPressMenuEnabled:(BOOL)enabled;

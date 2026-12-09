@@ -45,3 +45,29 @@ static inline int ds5_pad_slot_for_identity(const void *const *owners, int count
   }
   return -1;
 }
+
+// Which backend takes a GameController pad when the stream runs with the HID driver ("DualSense-only" mode).
+//
+// In that mode IOHIDManager (HIDSupport) is meant to carry every pad except a DualSense, but it only has parsers for a
+// few report layouts. A pad it cannot parse (an Xbox pad over Bluetooth LE on macOS 27) was dropped by both paths and
+// the host never heard of it (#139). The rule now: a DualSense always comes through GameController; any other pad is
+// left to the HID driver as long as it delivers parsed reports, and is taken by GameController when it has not
+// reported for DS5_GC_FALLBACK_SCANS scans of one second each (an idle pad gives the HID driver time to speak first).
+typedef enum {
+  DS5_GC_PAD_TAKE = 0,         // attach it to ControllerSupport
+  DS5_GC_PAD_WAIT = 1,         // not yet: the HID driver may still claim it
+  DS5_GC_PAD_LEAVE_TO_HID = 2  // the HID driver delivers; attaching would send the same pad twice
+} ds5_gc_pad_route;
+
+#define DS5_GC_FALLBACK_SCANS 3u
+
+static inline ds5_gc_pad_route ds5_gc_pad_route_for(bool dualSenseOnly, bool isDualSense, bool hidReportSeen,
+                                                    unsigned scansUnclaimed) {
+  if (!dualSenseOnly || isDualSense) return DS5_GC_PAD_TAKE;
+  if (hidReportSeen) return DS5_GC_PAD_LEAVE_TO_HID;
+  return scansUnclaimed >= DS5_GC_FALLBACK_SCANS ? DS5_GC_PAD_TAKE : DS5_GC_PAD_WAIT;
+}
+
+static inline const char *ds5_gc_pad_route_name(ds5_gc_pad_route route) {
+  return route == DS5_GC_PAD_TAKE ? "take" : route == DS5_GC_PAD_WAIT ? "wait" : "leave-to-hid";
+}

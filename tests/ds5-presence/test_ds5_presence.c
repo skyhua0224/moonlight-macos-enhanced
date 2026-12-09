@@ -41,6 +41,16 @@ int main(void) {
     CHECK(!ds5_hid_may_send(false));
     CHECK(ds5_hid_may_send(true));
 
+    // HID-driver mode (#139): a DualSense always goes through GameController; any other pad is left to the HID driver
+    // while it delivers reports and is taken by GameController after DS5_GC_FALLBACK_SCANS silent scans, instead of
+    // being dropped by both paths ("DualSense-only=1 ... 0 assigned").
+    CHECK(ds5_gc_pad_route_for(true, true, false, 0) == DS5_GC_PAD_TAKE);
+    CHECK(ds5_gc_pad_route_for(false, false, false, 0) == DS5_GC_PAD_TAKE);          // system driver: every pad
+    CHECK(ds5_gc_pad_route_for(true, false, true, 99) == DS5_GC_PAD_LEAVE_TO_HID);   // the HID driver delivers
+    CHECK(ds5_gc_pad_route_for(true, false, false, 0) == DS5_GC_PAD_WAIT);
+    CHECK(ds5_gc_pad_route_for(true, false, false, DS5_GC_FALLBACK_SCANS - 1) == DS5_GC_PAD_WAIT);
+    CHECK(ds5_gc_pad_route_for(true, false, false, DS5_GC_FALLBACK_SCANS) == DS5_GC_PAD_TAKE);
+
     // A callback finds its controller by identity. GameController's player number is rewritten for the LED
     // pattern (down to -1) and reset by a reconnect; the old lookup by that number found nothing, and the
     // update for "nothing" announced player 0 again on every callback.
