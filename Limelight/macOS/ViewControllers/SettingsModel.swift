@@ -217,6 +217,10 @@ class SettingsModel: ObservableObject {
     "\(hostId)-moonlightKeyboardTranslationRules"
   }
 
+  static func systemShortcutPassThroughStorageKey(for hostId: String) -> String {
+    "\(hostId)-moonlightSystemShortcutPassThrough"
+  }
+
   var latencyCache: [String: [String: Any]] = [:]
   var selectedProfileObserver: NSObjectProtocol?
   var settingsWindowObserver: NSObjectProtocol?
@@ -1051,6 +1055,13 @@ class SettingsModel: ObservableObject {
       saveSettings()
     }
   }
+  /// Key combinations Capture System Shortcuts also takes from macOS and other apps' hotkeys (#145).
+  @Published var systemShortcutPassThrough: [StreamShortcut] {
+    didSet {
+      guard !isLoading else { return }
+      saveSettings()
+    }
+  }
   @Published var volumeLevel: CGFloat {
     didSet {
       guard !isLoading else { return }
@@ -1751,6 +1762,7 @@ class SettingsModel: ObservableObject {
     selectedKeyboardCompatibilityMode = Self.defaultKeyboardCompatibilityMode
     selectedKeyMappingMode = Self.defaultKeyMappingMode
     keyboardTranslationRules = KeyboardTranslationProfile.defaultRules()
+    systemShortcutPassThrough = []
     volumeLevel = Self.defaultVolumeLevel
 
     selectedMultiControllerMode = Self.defaultMultiControllerMode

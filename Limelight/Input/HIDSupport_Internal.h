@@ -97,6 +97,8 @@
 @property (nonatomic) NSUInteger keyboardPhysicalModifierSourceMask;
 @property (nonatomic) NSUInteger keyboardRemoteModifierMask;
 @property (nonatomic) NSUInteger keyboardDeferredShortcutTranslationCommandMask;
+/// A Command edge the stream window saw go down and has not seen released, whether or not the host was told (#144).
+@property (nonatomic) BOOL keyboardCommandEdgeHeld;
 @property (atomic) BOOL coreHIDFreeMouseAbsoluteSyncScheduled;
 @property (atomic) uint64_t coreHIDFreeMouseAbsoluteSyncToken;
 @property (nonatomic) dispatch_queue_t inputQueue;
@@ -181,6 +183,7 @@
 - (BOOL)shouldApplyKeyboardShortcutTranslationForEvent:(NSEvent *)event;
 - (NSUInteger)desiredRemoteKeyboardModifierMaskForEvent:(NSEvent *)event;
 - (void)syncKeyboardModifierStateForEvent:(NSEvent *)event;
+- (BOOL)eventCarriesCommandWithoutPhysicalEdge:(NSEvent *)event;
 - (char)translatedModifierFlagsForEvent:(NSEvent *)event;
 - (short)translateKeyCodeWithEvent:(NSEvent *)event;
 - (void)handleDpad:(NSInteger)intValue;

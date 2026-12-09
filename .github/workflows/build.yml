@@ -135,6 +135,19 @@ jobs:
       run: |
         sh tests/key-routing/run.sh
         python3 tests/key-repeat/run.py
+        python3 tests/key-synthetic-command/run.py
+
+    - name: System shortcut capture tests
+      if: matrix.variant == 'arm64'
+      run: sh tests/system-shortcut-capture/run.sh
+
+    - name: Release mouse shortcut tests
+      if: matrix.variant == 'arm64'
+      run: sh tests/release-shortcut-key/run.sh
+
+    - name: Mouse button release order and GCMouse side button tests
+      if: matrix.variant == 'arm64'
+      run: python3 tests/mouse-release-order/run.py
 
     # With the HID driver a pad it cannot parse (an Xbox pad over Bluetooth LE) must be taken by GameController, not dropped.
     - name: Controller routing tests

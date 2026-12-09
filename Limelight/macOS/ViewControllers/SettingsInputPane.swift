@@ -49,6 +49,9 @@ struct InputView: View {
             FormSection(title: "Shortcut Translation Rules") {
               KeyboardTranslationRulesView(settingsModel: settingsModel)
             }
+            FormSection(title: "System Shortcut Pass-Through") {
+              SystemShortcutPassThroughView(settingsModel: settingsModel)
+            }
             FormSection(title: "Stream Shortcuts") {
               ShortcutReferenceView(settingsModel: settingsModel)
             }

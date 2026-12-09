@@ -322,8 +322,16 @@ final class StreamShortcutProfile: NSObject {
     return shortcut.modifierFlags.rawValue
   }
 
-  @objc static func isModifierOnlyAction(_ action: String) -> Bool {
+  /// Releasing the mouse is the one action that may also be modifiers alone (the default, ⌃⌥); every other action
+  /// needs a regular key.
+  @objc static func allowsModifierOnlyShortcut(for action: String) -> Bool {
     action == releaseMouseCaptureAction
+  }
+
+  /// Official Moonlight's key for releasing the mouse, offered as a preset on the release row (#131). The default
+  /// stays ⌃⌥.
+  @objc static func moonlightReleaseMouseCaptureShortcut() -> StreamShortcut {
+    StreamShortcut(keyCode: kVK_ANSI_Z, modifierFlags: [.control, .option, .shift])
   }
 
   @objc static func validationErrorKey(
@@ -334,9 +342,9 @@ final class StreamShortcutProfile: NSObject {
   ) -> String? {
     let modifiers = relevantModifierFlags(candidate.modifierFlags)
 
-    if isModifierOnlyAction(action) {
-      if !candidate.modifierOnly || candidate.hasKeyCode {
-        return "Shortcut modifiers only required"
+    if candidate.modifierOnly {
+      if !allowsModifierOnlyShortcut(for: action) || candidate.hasKeyCode {
+        return "Shortcut must include regular key"
       }
       if modifierCount(modifiers) < 2 {
         return "Shortcut requires two modifiers"
@@ -652,6 +660,8 @@ final class KeyboardTranslationProfile: NSObject {
     if command && modifiers.contains(.option) && (key == kVK_ANSI_D || key == kVK_ANSI_H) { return true }
     if modifiers == [.command] && (key == kVK_ANSI_H || key == kVK_ANSI_M) { return true }
     if control && command && key == kVK_ANSI_F { return true }
+    // Option+Space (no Shift): the usual launcher hotkey, and Alt+Space on the host (#145).
+    if modifiers == [.option] && key == kVK_Space { return true }
     return false
   }
 
@@ -707,5 +717,44 @@ final class KeyboardTranslationProfile: NSObject {
       return "Shortcut key unsupported"
     }
     return nil
+  }
+}
+
+// Custom pass-through keys (#145): key combinations the system shortcut capture takes from macOS and other apps' global
+// hotkeys and sends to the stream, in addition to the ones it always takes. Only a key with modifiers, and never Force
+// Quit or Lock Screen.
+extension StreamShortcutProfile {
+  static let passThroughLimit = 64
+
+  /// The error text key for a shortcut that cannot join the list, or nil.
+  @objc static func passThroughErrorKey(for candidate: StreamShortcut, existing: [StreamShortcut]) -> String? {
+    if candidate.modifierOnly || !candidate.hasKeyCode || keySymbol(for: candidate.keyCode) == nil {
+      return "Shortcut must include regular key"
+    }
+    if relevantModifierFlags(candidate.modifierFlags).isEmpty {
+      return "Shortcut requires modifier"
+    }
+    if KeyboardTranslationProfile.isNeverCapturedShortcut(candidate) {
+      return "Shortcut never captured"
+    }
+    if existing.contains(where: { $0.isEqual(candidate) }) {
+      return "Shortcut already in use"
+    }
+    if existing.count >= passThroughLimit {
+      return "Pass-through list full"
+    }
+    return nil
+  }
+
+  /// A stored list reduced to what the capture can use: valid, without duplicates, within the limit.
+  @objc static func normalizedPassThrough(_ shortcuts: [StreamShortcut]?) -> [StreamShortcut] {
+    var kept: [StreamShortcut] = []
+    for shortcut in shortcuts ?? [] {
+      let clean = StreamShortcut(keyCode: shortcut.keyCode, modifierFlags: shortcut.modifierFlags)
+      if passThroughErrorKey(for: clean, existing: kept) == nil {
+        kept.append(clean)
+      }
+    }
+    return kept
   }
 }

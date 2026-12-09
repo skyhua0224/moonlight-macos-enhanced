@@ -72,6 +72,9 @@ typedef void (^HIDFreeMouseAbsoluteSyncHandler)(void);
 - (instancetype)init:(TemporaryHost *)host;
 
 - (void)flagsChanged:(NSEvent *)event;
+
+// Tells the adapter about a Command edge the stream window saw, including one it holds back from the host.
+- (void)noteKeyboardCommandEdgeForEvent:(NSEvent *)event;
 - (void)keyDown:(NSEvent *)event;
 - (void)keyUp:(NSEvent *)event;
 

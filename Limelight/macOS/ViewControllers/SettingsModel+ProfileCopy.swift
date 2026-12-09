@@ -160,6 +160,8 @@ extension SettingsModel {
       key: { keyMappingModeKeyPrefix + $0 }, fallsBackToDefault: true),
     ProfileKey(id: "keyboard.translationRules",
       key: { keyboardTranslationRulesStorageKey(for: $0) }, fallsBackToDefault: true),
+    ProfileKey(id: "keyboard.systemShortcutPassThrough",
+      key: { systemShortcutPassThroughStorageKey(for: $0) }, fallsBackToDefault: true),
     // Audio
     ProfileKey(id: "audio.codec",
       key: { audioCodecKeyPrefix + $0 }, fallsBackToDefault: true),

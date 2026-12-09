@@ -529,32 +529,38 @@ static BOOL HIDReadGlobalPointerLocation(CGPoint *location) {
                 }
             };
         
-            mouse.mouseInput.auxiliaryButtons[0].pressedChangedHandler = ^(GCControllerButtonInput * _Nonnull button, float value, BOOL pressed) {
-                if (self.directTouchGCMouseButtonGate != nil &&
-                    self.directTouchGCMouseButtonGate(BUTTON_X1, pressed, NSProcessInfo.processInfo.systemUptime)) {
-                    return;
-                }
-                if (self.shouldSendInputEvents) {
-                    PML_INPUT_STREAM_CONTEXT inputCtx = HIDInputContext(self);
-                    if (!inputCtx) {
+            // A mouse can report fewer than two auxiliary buttons (or none): index only what is there (#141).
+            NSArray<GCControllerButtonInput *> *auxiliaryButtons = mouse.mouseInput.auxiliaryButtons;
+            if (auxiliaryButtons.count > 0) {
+                auxiliaryButtons[0].pressedChangedHandler = ^(GCControllerButtonInput * _Nonnull button, float value, BOOL pressed) {
+                    if (self.directTouchGCMouseButtonGate != nil &&
+                        self.directTouchGCMouseButtonGate(BUTTON_X1, pressed, NSProcessInfo.processInfo.systemUptime)) {
                         return;
                     }
-                    LiSendMouseButtonEventCtx(inputCtx, pressed ? BUTTON_ACTION_PRESS : BUTTON_ACTION_RELEASE, BUTTON_X1);
-                }
-            };
-            mouse.mouseInput.auxiliaryButtons[1].pressedChangedHandler = ^(GCControllerButtonInput * _Nonnull button, float value, BOOL pressed) {
-                if (self.directTouchGCMouseButtonGate != nil &&
-                    self.directTouchGCMouseButtonGate(BUTTON_X2, pressed, NSProcessInfo.processInfo.systemUptime)) {
-                    return;
-                }
-                if (self.shouldSendInputEvents) {
-                    PML_INPUT_STREAM_CONTEXT inputCtx = HIDInputContext(self);
-                    if (!inputCtx) {
+                    if (self.shouldSendInputEvents) {
+                        PML_INPUT_STREAM_CONTEXT inputCtx = HIDInputContext(self);
+                        if (!inputCtx) {
+                            return;
+                        }
+                        LiSendMouseButtonEventCtx(inputCtx, pressed ? BUTTON_ACTION_PRESS : BUTTON_ACTION_RELEASE, BUTTON_X1);
+                    }
+                };
+            }
+            if (auxiliaryButtons.count > 1) {
+                auxiliaryButtons[1].pressedChangedHandler = ^(GCControllerButtonInput * _Nonnull button, float value, BOOL pressed) {
+                    if (self.directTouchGCMouseButtonGate != nil &&
+                        self.directTouchGCMouseButtonGate(BUTTON_X2, pressed, NSProcessInfo.processInfo.systemUptime)) {
                         return;
                     }
-                    LiSendMouseButtonEventCtx(inputCtx, pressed ? BUTTON_ACTION_PRESS : BUTTON_ACTION_RELEASE, BUTTON_X2);
-                }
-            };
+                    if (self.shouldSendInputEvents) {
+                        PML_INPUT_STREAM_CONTEXT inputCtx = HIDInputContext(self);
+                        if (!inputCtx) {
+                            return;
+                        }
+                        LiSendMouseButtonEventCtx(inputCtx, pressed ? BUTTON_ACTION_PRESS : BUTTON_ACTION_RELEASE, BUTTON_X2);
+                    }
+                };
+            }
         } else {
             mouse.mouseInput.mouseMovedHandler = nil;
             mouse.mouseInput.leftButton.pressedChangedHandler = nil;
@@ -756,28 +762,40 @@ static CVReturn displayLinkOutputCallback(CVDisplayLinkRef displayLink,
 
     self.pressedMouseButtonsMask = 0;
 
+    // A press that was sent is sent whether or not input is still enabled, so its release is too: a release skipped
+    // here would leave the button down on the host (#141).
     PML_INPUT_STREAM_CONTEXT inputCtx = HIDInputContext(self);
-    if (self.shouldSendInputEvents && HIDValidateInputContext(inputCtx, "releaseAllPressedMouseButtons")) {
-        static const int buttons[] = {
-            BUTTON_LEFT,
-            BUTTON_MIDDLE,
-            BUTTON_RIGHT,
-            BUTTON_X1,
-            BUTTON_X2,
-        };
+    if (!HIDValidateInputContext(inputCtx, "releaseAllPressedMouseButtons")) {
+        return;
+    }
 
+    static const int buttons[] = {
+        BUTTON_LEFT,
+        BUTTON_MIDDLE,
+        BUTTON_RIGHT,
+        BUTTON_X1,
+        BUTTON_X2,
+    };
+
+    // The press was queued on the input queue and may still be waiting there: a release sent from this thread would
+    // pass it and the press would then land last, so the release goes through the same queue, behind it (#141).
+    HIDDispatchInput(self, inputCtx, ^{
         for (NSUInteger index = 0; index < sizeof(buttons) / sizeof(buttons[0]); index++) {
             int button = buttons[index];
-            if ((pressedMask & HIDMouseButtonBitForButton(button)) == 0) {
-                continue;
+            if ((pressedMask & HIDMouseButtonBitForButton(button)) != 0) {
+                LiSendMouseButtonEventCtx(inputCtx, BUTTON_ACTION_RELEASE, button);
             }
-
-            LiSendMouseButtonEventCtx(inputCtx, BUTTON_ACTION_RELEASE, button);
-            [self recordMouseButtonDiagnosticsAction:@"release"
-                                              button:button
-                                                mask:self.pressedMouseButtonsMask
-                                           synthetic:YES];
         }
+    });
+    for (NSUInteger index = 0; index < sizeof(buttons) / sizeof(buttons[0]); index++) {
+        int button = buttons[index];
+        if ((pressedMask & HIDMouseButtonBitForButton(button)) == 0) {
+            continue;
+        }
+        [self recordMouseButtonDiagnosticsAction:@"release"
+                                          button:button
+                                            mask:self.pressedMouseButtonsMask
+                                       synthetic:YES];
     }
 }
 

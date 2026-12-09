@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+"""Mouse button release order and GCMouse side buttons (#141).
+
+Runs the production HIDSupport methods (extracted from Limelight/Input/HIDSupport+Pointer.m and the dispatch helper from
+HIDSupport_Internal.h, so the test cannot drift from the code) against recorders. Needs clang and the GameController
+framework (macOS):
+
+    python3 tests/mouse-release-order/run.py [source-root]
+
+Cases:
+  release-behind-press   a press waits on a backed-up input queue when everything is released (input paused, capture
+                         dropped): the host must see press then release, so the button ends up released.
+  release-when-paused    the release is sent although input is no longer enabled: the press went out, so must the release.
+  gcmouse-aux-buttons    a mouse with none, one or two side buttons registers without an exception, and each side
+                         button that exists still sends X1 / X2.
+"""
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+root = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else Path(__file__).resolve().parents[2]
+pointer = (root / 'Limelight/Input/HIDSupport+Pointer.m').read_text()
+internal = (root / 'Limelight/Input/HIDSupport_Internal.h').read_text()
+
+
+def extract(source, signature):
+    a = source.index(signature)
+    i = source.index('{', a) + 1
+    depth = 1
+    while depth:
+        if source[i] == '{':
+            depth += 1
+        elif source[i] == '}':
+            depth -= 1
+        i += 1
+    return source[a:i]
+
+
+methods = '\n'.join(extract(pointer, s) for s in (
+    '- (void)releaseAllPressedMouseButtons {',
+    '- (void)mouseDown:(NSEvent *)event withButton:(int)button {',
+    '- (void)mouseUp:(NSEvent *)event withButton:(int)button {',
+    '-(void)registerMouseCallbacks:(GCMouse *)mouse',
+))
+helpers = '\n'.join((
+    extract(pointer, 'static NSMapTable<GCMouse *, HIDSupport *> *HIDGCMouseCallbackOwners(void)'),
+    extract(internal, 'static inline void HIDDispatchInput('),
+    extract(internal, 'static inline uint32_t HIDMouseButtonBitForButton('),
+))
+
+program = r'''#import <Foundation/Foundation.h>
+#import <GameController/GameController.h>
+#include <assert.h>
+
+enum { BUTTON_LEFT = 1, BUTTON_MIDDLE = 2, BUTTON_RIGHT = 3, BUTTON_X1 = 4, BUTTON_X2 = 5 };
+enum { BUTTON_ACTION_PRESS = 0x07, BUTTON_ACTION_RELEASE = 0x08 };
+typedef struct FakeConnection { int unused; } *PML_CONNECTION_CONTEXT;
+typedef struct FakeInputContext { PML_CONNECTION_CONTEXT connectionContext; } *PML_INPUT_STREAM_CONTEXT;
+#define LOG_I 0
+#define Log(...) ((void)0)
+@class HIDSupport;
+
+static NSMutableArray<NSString *> *sent;
+static NSLock *sentLock;
+static PML_CONNECTION_CONTEXT threadContext;
+static PML_CONNECTION_CONTEXT LiGetThreadConnectionContext(void) { return threadContext; }
+static void LiSetThreadConnectionContext(PML_CONNECTION_CONTEXT c) { threadContext = c; }
+static void LiSendMouseButtonEventCtx(PML_INPUT_STREAM_CONTEXT ctx, char action, int button) {
+    [sentLock lock];
+    [sent addObject:[NSString stringWithFormat:@"%s %d", action == BUTTON_ACTION_PRESS ? "PRESS  " : "RELEASE", button]];
+    [sentLock unlock];
+}
+
+@interface SettingsClass : NSObject
++ (BOOL)swapMouseButtonsFor:(NSString *)uuid;
+@end
+@implementation SettingsClass
++ (BOOL)swapMouseButtonsFor:(NSString *)uuid { return NO; }
+@end
+
+@interface FakeHost : NSObject
+@property NSString *uuid;
+@end
+@implementation FakeHost
+@end
+
+@interface FakeTouchpad : NSObject
+@end
+@implementation FakeTouchpad
+- (BOOL)consumeMouseButton:(int)button pressed:(BOOL)pressed { return NO; }
+@end
+
+static struct FakeInputContext fakeInput;
+static inline PML_INPUT_STREAM_CONTEXT HIDInputContext(id support) { return &fakeInput; }
+#define HIDValidateInputContext(ctx, operation) ((ctx) != NULL)
+
+@interface HIDSupport : NSObject
+@property dispatch_queue_t inputQueue;
+@property BOOL shouldSendInputEvents;
+@property uint32_t pressedMouseButtonsMask;
+@property BOOL useGCMouse;
+@property FakeHost *host;
+@property FakeTouchpad *precisionTouchpad;
+@property (copy) BOOL (^directTouchGCMouseButtonGate)(int, BOOL, NSTimeInterval);
+@property double mouseDeltaX;
+@property double mouseDeltaY;
+- (void)recordMouseButtonDiagnosticsAction:(NSString *)action button:(int)button mask:(uint32_t)mask synthetic:(BOOL)synthetic;
+- (void)handleGCMouseScrollValueY:(float)value;
+- (void)releaseAllPressedMouseButtons;
+- (void)mouseDown:(NSEvent *)event withButton:(int)button;
+- (void)registerMouseCallbacks:(GCMouse *)mouse;
+@end
+''' + helpers + r'''
+
+@implementation HIDSupport
+- (instancetype)init {
+    self = [super init];
+    _inputQueue = dispatch_queue_create("test.input", DISPATCH_QUEUE_SERIAL);
+    _host = [FakeHost new];
+    _precisionTouchpad = [FakeTouchpad new];
+    _shouldSendInputEvents = YES;
+    return self;
+}
+- (void)recordMouseButtonDiagnosticsAction:(NSString *)action button:(int)button mask:(uint32_t)mask synthetic:(BOOL)synthetic {}
+- (void)handleGCMouseScrollValueY:(float)value {}
+''' + methods + r'''
+@end
+
+@interface FakeButton : NSObject
+@property (copy) void (^pressedChangedHandler)(id button, float value, BOOL pressed);
+@end
+@implementation FakeButton
+@end
+@interface FakeMouseInput : NSObject
+@property (copy) id mouseMovedHandler;
+@property FakeButton *leftButton, *middleButton, *rightButton;
+@property NSArray<FakeButton *> *auxiliaryButtons;
+@property id scroll;
+@end
+@implementation FakeMouseInput
+- (instancetype)initWithAuxiliaryButtons:(NSArray<FakeButton *> *)aux {
+    self = [super init];
+    _leftButton = [FakeButton new]; _middleButton = [FakeButton new]; _rightButton = [FakeButton new];
+    _auxiliaryButtons = aux;
+    return self;
+}
+@end
+@interface FakeMouse : NSObject
+@property FakeMouseInput *mouseInput;
+@end
+@implementation FakeMouse
+@end
+
+static int failures;
+static void expect(const char *name, BOOL ok, NSString *detail) {
+    printf("%s: %s\n", ok ? "PASS" : "FAIL", name);
+    if (!ok) { failures++; printf("  %s\n", detail.UTF8String); }
+}
+static NSString *drainSent(HIDSupport *hid) {
+    dispatch_sync(hid.inputQueue, ^{});
+    [sentLock lock];
+    NSString *joined = [sent componentsJoinedByString:@" | "];
+    [sent removeAllObjects];
+    [sentLock unlock];
+    return joined;
+}
+
+int main(void) { @autoreleasepool {
+    sent = [NSMutableArray array];
+    sentLock = [NSLock new];
+
+    {   // A press is still queued behind a backed-up queue when everything is released.
+        HIDSupport *hid = [HIDSupport new];
+        dispatch_semaphore_t gate = dispatch_semaphore_create(0);
+        dispatch_async(hid.inputQueue, ^{ dispatch_semaphore_wait(gate, DISPATCH_TIME_FOREVER); });
+        [hid mouseDown:nil withButton:BUTTON_LEFT];
+        [hid releaseAllPressedMouseButtons];
+        dispatch_semaphore_signal(gate);
+        NSString *order = drainSent(hid);
+        expect("release-behind-press: the host sees press, then release", [order isEqualToString:@"PRESS   1 | RELEASE 1"],
+               [NSString stringWithFormat:@"host saw: %@", order]);
+        expect("release-behind-press: nothing is left marked as pressed", hid.pressedMouseButtonsMask == 0, @"mask not cleared");
+    }
+    {   // Input already off: the press went out earlier, so the release must too.
+        HIDSupport *hid = [HIDSupport new];
+        [hid mouseDown:nil withButton:BUTTON_RIGHT];
+        [hid mouseDown:nil withButton:BUTTON_X1];
+        drainSent(hid);
+        hid.shouldSendInputEvents = NO;
+        [hid releaseAllPressedMouseButtons];
+        NSString *order = drainSent(hid);
+        expect("release-when-paused: right and X1 are released although input is off",
+               [order isEqualToString:@"RELEASE 3 | RELEASE 4"], [NSString stringWithFormat:@"host saw: %@", order]);
+    }
+    {   // Nothing pressed: nothing is sent.
+        HIDSupport *hid = [HIDSupport new];
+        [hid releaseAllPressedMouseButtons];
+        expect("nothing pressed sends nothing", [drainSent(hid) isEqualToString:@""], @"sent something");
+    }
+    for (NSNumber *count in @[@0, @1, @2]) {   // GCMouse side buttons
+        HIDSupport *hid = [HIDSupport new];
+        hid.useGCMouse = YES;
+        NSMutableArray<FakeButton *> *aux = [NSMutableArray array];
+        for (int i = 0; i < count.intValue; i++) [aux addObject:[FakeButton new]];
+        FakeMouse *mouse = [FakeMouse new];
+        mouse.mouseInput = [[FakeMouseInput alloc] initWithAuxiliaryButtons:aux];
+        BOOL raised = NO;
+        NSString *why = @"";
+        @try { [hid registerMouseCallbacks:(GCMouse *)mouse]; }
+        @catch (NSException *e) { raised = YES; why = [NSString stringWithFormat:@"%@: %@", e.name, e.reason]; }
+        NSString *name = [NSString stringWithFormat:@"gcmouse-aux-buttons: a mouse with %d side button(s) registers", count.intValue];
+        expect(name.UTF8String, !raised, why);
+        if (raised) continue;
+        for (int i = 0; i < count.intValue; i++) {
+            aux[i].pressedChangedHandler(aux[i], 1, YES);
+            aux[i].pressedChangedHandler(aux[i], 0, NO);
+        }
+        NSString *got = drainSent(hid);
+        NSString *want = count.intValue == 0 ? @"" : count.intValue == 1 ? @"PRESS   4 | RELEASE 4"
+                                                                         : @"PRESS   4 | RELEASE 4 | PRESS   5 | RELEASE 5";
+        NSString *name2 = [NSString stringWithFormat:@"gcmouse-aux-buttons: %d side button(s) still send X1/X2", count.intValue];
+        hid.shouldSendInputEvents = YES;
+        expect(name2.UTF8String, [got isEqualToString:want], [NSString stringWithFormat:@"host saw: %@", got]);
+    }
+    if (failures) { printf("%d case(s) failed\n", failures); return 1; }
+    puts("all cases passed");
+    return 0;
+} }
+'''
+
+with tempfile.TemporaryDirectory(prefix='mouse-release-') as tmp:
+    p = Path(tmp)
+    (p / 'test.m').write_text(program)
+    subprocess.run(['clang', '-fobjc-arc', '-Wno-unused-function', '-Wno-incomplete-implementation',
+                    '-framework', 'Foundation', '-framework', 'GameController', '-framework', 'AppKit',
+                    str(p / 'test.m'), '-o', str(p / 'test')], check=True)
+    raise SystemExit(subprocess.run([str(p / 'test')]).returncode)
