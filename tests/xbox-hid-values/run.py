@@ -56,6 +56,7 @@ mark = extract_method(hid, "- (void)markHIDGamepadReportSeen")
 harness = r'''
 #import <Foundation/Foundation.h>
 #import <IOKit/hid/IOHIDLib.h>
+#import <math.h>
 #import "XboxHIDLayout.h"
 
 typedef enum { LOG_D, LOG_I, LOG_W, LOG_E } LogLevel;
@@ -90,20 +91,34 @@ static xbox_descriptor_facts HIDXboxDescriptorFacts(IOHIDDeviceRef device) { ret
 @implementation FakeController
 @end
 
+@interface HIDPadSlot : NSObject
+@property(nonatomic) BOOL reportSeen;
+@end
+@implementation HIDPadSlot
+@end
+
 @interface HIDSupport : NSObject
 @property(nonatomic, strong) FakeController *controller;
+@property(nonatomic, strong) HIDPadSlot *currentPad;
 @property(atomic) BOOL hidGamepadReportSeen;
 @property(atomic) BOOL inputDiagnosticsEnabled;
 @property(nonatomic, copy) void (^hidTakesPadHandler)(void);
 @property(nonatomic) int flags;
 - (void)markHIDGamepadReportSeen;
 - (void)updateButtonFlags:(int)flag state:(BOOL)set;
+- (xbox_stick_shaping)xboxStickShapingForRightStick:(BOOL)right;
+- (BOOL)assignPlayerForPad:(HIDPadSlot *)pad;
 @end
 
 @implementation HIDSupport
 - (void)updateButtonFlags:(int)flag state:(BOOL)set {
     if (set) self.flags |= flag; else self.flags &= ~flag;
 }
+- (xbox_stick_shaping)xboxStickShapingForRightStick:(BOOL)right {
+    (void)right;
+    return xbox_stick_shaping_default();
+}
+- (BOOL)assignPlayerForPad:(HIDPadSlot *)pad { (void)pad; return YES; }
 ''' + mark + r'''
 @end
 
@@ -133,6 +148,7 @@ static int logCount(NSString *needle) {
 static void value(HIDSupport *s, FakeDevice *d, FakeElement *e, uint32_t page, uint32_t usage, long raw, BOOL kingKong) {
     HIDHandleXboxFamilyValue(s, (IOHIDDeviceRef)d, (IOHIDElementRef)e, page, usage, raw, kingKong);
 }
+static BOOL near(int a, int b, int tolerance) { return abs(a - b) <= tolerance; }
 static FakeElement bit = {0, 1};
 static FakeElement stick = {0, 65535};
 static FakeElement trigger = {0, 1023};
@@ -214,7 +230,8 @@ int main(void) {
         // Axes of this layout: Rx/Ry are the right stick, Z/Rz the triggers.
         value(s, &windowsMode, &stick, kHIDPage_GenericDesktop, 0x33, 65535, NO);
         value(s, &windowsMode, &stick, kHIDPage_GenericDesktop, 0x34, 0, NO);
-        CHECK(s.controller.lastRightStickX == 32767 && s.controller.lastRightStickY == 32767);
+        // Right stick pushed to its up-right corner (Rx maximum, Ry minimum = up): on the circle, not at 32767 on both axes.
+        CHECK(near(s.controller.lastRightStickX, 23170, 1) && near(s.controller.lastRightStickY, 23170, 1));
         value(s, &windowsMode, &trigger, kHIDPage_GenericDesktop, 0x32, 1023, NO);
         value(s, &windowsMode, &trigger, kHIDPage_GenericDesktop, 0x35, 512, NO);
         CHECK(s.controller.lastLeftTrigger == 255 && s.controller.lastRightTrigger == 128);
@@ -223,13 +240,13 @@ int main(void) {
         s = fresh();
         value(s, &series, &stick, kHIDPage_GenericDesktop, kHIDUsage_GD_X, 0, NO);
         value(s, &series, &stick, kHIDPage_GenericDesktop, kHIDUsage_GD_Y, 0, NO);
-        CHECK(s.controller.lastLeftStickX == -32768 && s.controller.lastLeftStickY == 32767);   // up is high in the protocol
+        CHECK(near(s.controller.lastLeftStickX, -23170, 1) && near(s.controller.lastLeftStickY, 23170, 1));   // up is high in the protocol, corner on the circle
         value(s, &series, &stick, kHIDPage_GenericDesktop, kHIDUsage_GD_X, 32768, NO);
         value(s, &series, &stick, kHIDPage_GenericDesktop, kHIDUsage_GD_Y, 32768, NO);
         CHECK(s.controller.lastLeftStickX == 0 && s.controller.lastLeftStickY == 0);
         value(s, &series, &stick, kHIDPage_GenericDesktop, kHIDUsage_GD_Z, 65535, NO);
         value(s, &series, &stick, kHIDPage_GenericDesktop, kHIDUsage_GD_Rz, 65535, NO);
-        CHECK(s.controller.lastRightStickX == 32767 && s.controller.lastRightStickY == -32767);
+        CHECK(near(s.controller.lastRightStickX, 23170, 1) && near(s.controller.lastRightStickY, -23170, 1));
         value(s, &series, &trigger, kHIDPage_Simulation, 0xC5, 1023, NO);
         value(s, &series, &trigger, kHIDPage_Simulation, 0xC4, 512, NO);
         CHECK(s.controller.lastLeftTrigger == 255);
@@ -237,6 +254,37 @@ int main(void) {
         value(s, &series, &trigger, kHIDPage_Simulation, 0xC4, 0, NO);
         CHECK(s.controller.lastRightTrigger == 0);
         CHECK(logCount(@"xbox LT = 255 (page=0x2 usage=0xc5 raw=1023 range=0..1023)") == 1);
+
+        printf("Sticks (#139): no drift at rest, round range, both layouts:\n");
+        s = fresh();
+        // A stick at rest reads a few hundred counts off the middle of 0..65535: nothing of it may reach the host.
+        const int jitter[] = {0, 1, -1, 300, -300, 900, -900, 1300, -1300};   // x and y together stay inside 0.06 of travel (1966 counts)
+        for (size_t i = 0; i < sizeof jitter / sizeof jitter[0]; i++) {
+            value(s, &series, &stick, kHIDPage_GenericDesktop, kHIDUsage_GD_X, 32768 + jitter[i], NO);
+            value(s, &series, &stick, kHIDPage_GenericDesktop, kHIDUsage_GD_Y, 32768 - jitter[i], NO);
+            value(s, &series, &stick, kHIDPage_GenericDesktop, kHIDUsage_GD_Z, 32768 - jitter[i], NO);
+            value(s, &series, &stick, kHIDPage_GenericDesktop, kHIDUsage_GD_Rz, 32768 + jitter[i], NO);
+            CHECK(s.controller.lastLeftStickX == 0 && s.controller.lastLeftStickY == 0);
+            CHECK(s.controller.lastRightStickX == 0 && s.controller.lastRightStickY == 0);
+        }
+        // A diagonal that sits on a square range's corner and one on the circle come out the same size.
+        value(s, &series, &stick, kHIDPage_GenericDesktop, kHIDUsage_GD_X, 65535, NO);
+        value(s, &series, &stick, kHIDPage_GenericDesktop, kHIDUsage_GD_Y, 65535, NO);
+        CHECK(near(s.controller.lastLeftStickX, 23170, 1) && near(s.controller.lastLeftStickY, -23170, 1));
+        value(s, &series, &stick, kHIDPage_GenericDesktop, kHIDUsage_GD_X, 32768 + 23170, NO);
+        value(s, &series, &stick, kHIDPage_GenericDesktop, kHIDUsage_GD_Y, 32768 + 23170, NO);
+        CHECK(near(s.controller.lastLeftStickX, 23170, 1) && near(s.controller.lastLeftStickY, -23170, 1));
+        // Each stick is its own: moving the right one leaves the left one alone.
+        value(s, &series, &stick, kHIDPage_GenericDesktop, kHIDUsage_GD_X, 32768, NO);
+        value(s, &series, &stick, kHIDPage_GenericDesktop, kHIDUsage_GD_Y, 32768, NO);
+        value(s, &series, &stick, kHIDPage_GenericDesktop, kHIDUsage_GD_Rz, 32768, NO);
+        value(s, &series, &stick, kHIDPage_GenericDesktop, kHIDUsage_GD_Z, 65535, NO);
+        CHECK(s.controller.lastLeftStickX == 0 && s.controller.lastLeftStickY == 0 && s.controller.lastRightStickX == 32767);
+        // The Windows-mode layout shapes its Rx/Ry stick the same way.
+        s = fresh();
+        value(s, &windowsMode, &stick, kHIDPage_GenericDesktop, 0x33, 32768 + 800, NO);
+        value(s, &windowsMode, &stick, kHIDPage_GenericDesktop, 0x34, 32768 - 800, NO);
+        CHECK(s.controller.lastRightStickX == 0 && s.controller.lastRightStickY == 0);
 
         printf("Hat switch:\n");
         s = fresh();
@@ -258,7 +306,7 @@ int main(void) {
         CHECK(pressed(s, &kingkong, kHIDPage_Button, 133, YES) == SPECIAL_FLAG);
         value(s, &kingkong, &trigger, kHIDPage_GenericDesktop, 0x32, 1023, YES);
         value(s, &kingkong, &stick, kHIDPage_GenericDesktop, 0x33, 0, YES);
-        CHECK(s.controller.lastLeftTrigger == 255 && s.controller.lastRightStickX == -32768);
+        CHECK(s.controller.lastLeftTrigger == 255 && s.controller.lastRightStickX == -32767);
         CHECK(s.hidGamepadReportSeen);
         CHECK(logCount(@"kingkong vid=0x045e pid=0x02e0 layout: buttons=compact(10) axes=rx-ry+z-rz-triggers") == 1 && logCount(@"(fixed for this model)") == 1);
 

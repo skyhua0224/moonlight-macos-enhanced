@@ -32,6 +32,7 @@
 // one with Rx/Ry sticks and Z/Rz triggers, the Linux-mode one with Z/Rz sticks and Simulation triggers). The
 // declared button count tells the button layout, and Rx/Ry present tells the axis layout.
 
+#include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -222,18 +223,84 @@ static inline bool xbox_usage_recognised(xbox_usage_meaning meaning) {
   return meaning.control != XBOX_CONTROL_NONE || meaning.axis != XBOX_AXIS_NONE;
 }
 
-// A stick position as a signed 16-bit value from the element's own logical range (the pads declare 0..65535, centre
-// 32768). `invert` flips the vertical axes: HID has up as the low value, the controller protocol has it high.
-static inline int16_t xbox_stick_value(int64_t value, int64_t logical_min, int64_t logical_max, bool invert) {
-  const int64_t range = logical_max - logical_min;
-  if (range <= 0) return 0;
+// ---- Sticks -------------------------------------------------------------------------------------------------------
+//
+// A stick is two HID axes (X/Y, or Z/Rz, or Rx/Ry, see above). Both pads declare each axis as 0..65535 and rest near the
+// middle of it, but never exactly on it: a Hall-effect stick idles a few hundred counts either side. What reaches the
+// host must be what GameController gives the same pad (the owner's tester shows a still stick and a round range there):
+//   1. each axis is scaled about the true centre of its own declared range, (min + max) / 2, with each half scaled by the
+//      same half range, so neither side is skewed by the odd count of an even-sized range;
+//   2. X and Y of one stick are then taken together: a radial dead zone (a circle, never a square gate), the remaining
+//      travel remapped to the full range, and the vector clamped to the unit circle, so a corner position of a square
+//      raw range comes out on the circle and the range is round;
+//   3. the settings the GameController path already applies to its sticks (user dead zone, centre calibration, gain)
+//      are applied the same way, so one pad behaves the same on both paths.
+// Vertical axes are inverted (xbox_stick_shape): HID has up as the low value, the controller protocol has it high.
+
+// Floor of the radial dead zone, as a fraction of full travel. A stick at rest reads within about +-0.03 of its centre
+// (xpadneo and SDL traces of the Series pad); this keeps that jitter out without costing aim travel. The user's own
+// dead zone setting still applies when it is larger.
+#define XBOX_STICK_REST_FLOOR 0.06f
+
+typedef struct {
+  float deadzone;  // the user's radial dead zone, 0..0.3
+  float centre_x;  // calibrated centre offset, as a fraction of full travel
+  float centre_y;
+  float gain;      // calibrated gain; 0 or less means 1
+} xbox_stick_shaping;
+
+static inline xbox_stick_shaping xbox_stick_shaping_default(void) {
+  xbox_stick_shaping shaping = {0.0f, 0.0f, 0.0f, 1.0f};
+  return shaping;
+}
+
+// One axis position as -1..1 about the true centre of the declared range. Each half is scaled by the half range, so the
+// declared minimum is -1 and the declared maximum +1 whatever the parity of the range. 0 for a range with no extent.
+static inline float xbox_axis_unit(int64_t value, int64_t logical_min, int64_t logical_max) {
+  const int64_t span = logical_max - logical_min;
+  if (span <= 0) return 0.0f;
   if (value < logical_min) value = logical_min;
   if (value > logical_max) value = logical_max;
-  int64_t scaled = ((value - logical_min) * 65535 + range / 2) / range - 32768;
-  if (invert) scaled = -scaled;
-  if (scaled > 32767) scaled = 32767;
-  if (scaled < -32768) scaled = -32768;
-  return (int16_t)scaled;
+  const double half = (double)span / 2.0;
+  const double centre = (double)logical_min + half;
+  double unit = ((double)value - centre) / half;
+  if (unit > 1.0) unit = 1.0;
+  if (unit < -1.0) unit = -1.0;
+  return (float)unit;
+}
+
+typedef struct {
+  int16_t x;
+  int16_t y;
+} xbox_stick_out;
+
+// One stick, from its two HID axis positions in -1..1 (unit_y as HID has it, up low) to the protocol's signed 16-bit
+// pair (up high). Symmetric: full deflection is +-32767.
+static inline xbox_stick_out xbox_stick_shape(float unit_x, float unit_y_hid, xbox_stick_shaping shaping) {
+  xbox_stick_out out = {0, 0};
+  float x = unit_x - shaping.centre_x;
+  float y = -unit_y_hid - shaping.centre_y;
+  const float magnitude = sqrtf(x * x + y * y);
+  float threshold = shaping.deadzone;
+  if (threshold > 0.30f) threshold = 0.30f;
+  if (threshold < XBOX_STICK_REST_FLOOR) threshold = XBOX_STICK_REST_FLOOR;
+  if (magnitude <= threshold) return out;
+  float remapped = (magnitude - threshold) / (1.0f - threshold);
+  if (remapped > 1.0f) remapped = 1.0f;
+  x = (x / magnitude) * remapped;
+  y = (y / magnitude) * remapped;
+  float gain = shaping.gain > 0.0f ? shaping.gain : 1.0f;
+  if (gain < 0.25f) gain = 0.25f;
+  if (gain > 2.0f) gain = 2.0f;
+  x *= gain;
+  y *= gain;
+  if (x > 1.0f) x = 1.0f;
+  if (x < -1.0f) x = -1.0f;
+  if (y > 1.0f) y = 1.0f;
+  if (y < -1.0f) y = -1.0f;
+  out.x = (int16_t)lrintf(x * 32767.0f);
+  out.y = (int16_t)lrintf(y * 32767.0f);
+  return out;
 }
 
 // A trigger as 0..255 from the element's logical range (the pads declare 0..1023; the low byte of the raw value is

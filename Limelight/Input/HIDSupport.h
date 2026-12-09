@@ -57,6 +57,16 @@ typedef void (^HIDFreeMouseAbsoluteSyncHandler)(void);
 /// Called on the main thread right before hidGamepadReportSeen turns YES (the HID driver starts carrying a pad). The stream
 /// view controller uses it to make ControllerSupport release a pad it took through the GameController fallback.
 @property(nonatomic, copy, nullable) void (^hidTakesPadHandler)(void);
+/// The HID driver's pads take their player numbers from the same set as GameController's, so one number is one pad and
+/// the active mask of every packet names all of them. reserve gets the number for a pad (-1 when none is free), release
+/// gives it back, the mask provider says which numbers are in use. Main thread; set by the stream view controller.
+@property(nonatomic, copy, nullable) int (^hidPadReserveHandler)(NSString *memoryKey);
+@property(nonatomic, copy, nullable) void (^hidPadReleaseHandler)(int player);
+@property(nonatomic, copy, nullable) unsigned (^hidActiveMaskProvider)(void);
+/// Who carries gamepad input: 0 the HID driver, 1 GameController, -1 (the default) decided from the setting and from
+/// whether a DualSense is listed right now. A stream sets it once at start, so a DualSense that connects later does not
+/// switch the HID driver's pads off.
+@property(nonatomic) NSInteger controllerDriverOverride;
 /// Opens the send gate for a real pad's first parsed value or report (runs hidTakesPadHandler first). Main thread only.
 - (void)markHIDGamepadReportSeen;
 /// What IOHIDManager delivered for the gamepad-class devices it matches, counted whether or not a parser knows the

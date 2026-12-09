@@ -42,6 +42,7 @@ for signature in ("+(bool) isSupportedGamepad:", "- (BOOL)isDualSenseGCControlle
                   "- (void)scanForControllers:"):
     if signature in src:
         methods.append(extract_method(src, signature))
+family_fn = extract_method(src, "static pad_family ControllerPadFamily(").replace("GCController *controller", "FakePad *controller")
 body = "\n\n".join(methods)
 body = body.replace("[GCController controllers]", "self.fakeList")
 body = body.replace("CFAbsoluteTimeGetCurrent()", "gFakeNow")
@@ -54,6 +55,7 @@ harness = r'''
 #import <Foundation/Foundation.h>
 #import <GameController/GameController.h>
 #import "DS5PadPresence.h"
+#import "PadIdentity.h"
 
 typedef enum { LOG_D, LOG_I, LOG_W, LOG_E } LogLevel;
 static NSMutableArray<NSString *> *gLog;
@@ -235,10 +237,24 @@ static ControllerSupport *runHandoff(const char *title, FakePad *p, int ticks, i
     return cs;
 }
 
+FAMILY_FN_HERE
+
 int main(void) {
     @autoreleasepool {
         FakePad *xbox = pad([GCXboxGamepad class], @"Xbox Wireless Controller", @"Xbox One");
         FakePad *ds5 = pad([GCDualSenseGamepad class], @"DualSense Wireless Controller", @"DualSense");
+        // The make of a pad is what its arrival announces (#139): an Xbox pad is never a PlayStation pad, a DualSense never
+        // an Xbox pad, whatever the session declared; a pad of unknown make follows the declared type.
+        printf("Pad make for the arrival:\n");
+        CHECK(ControllerPadFamily(xbox) == PAD_FAMILY_XBOX);
+        CHECK(ControllerPadFamily(ds5) == PAD_FAMILY_PLAYSTATION);
+        CHECK(ControllerPadFamily(pad([GCDualShockGamepad class], @"Wireless Controller", @"DualShock 4")) == PAD_FAMILY_PLAYSTATION);
+        CHECK(ControllerPadFamily(pad([NSObject class], @"Xbox Wireless Controller", @"Xbox 360")) == PAD_FAMILY_XBOX);
+        CHECK(ControllerPadFamily(pad([NSObject class], @"8BitDo", @"Switch Pro Controller")) == PAD_FAMILY_NINTENDO);
+        CHECK(ControllerPadFamily(pad([NSObject class], @"Generic", @"Gamepad")) == PAD_FAMILY_UNKNOWN);
+        CHECK(pad_wire_type(ControllerPadFamily(xbox), PAD_WIRE_PLAYSTATION) == PAD_WIRE_XBOX);          // session declared ds5
+        CHECK(pad_wire_type(ControllerPadFamily(ds5), PAD_WIRE_XBOX) == PAD_WIRE_PLAYSTATION);           // session declared x360
+        CHECK(pad_wire_type(ControllerPadFamily(pad([NSObject class], @"Generic", @"Gamepad")), PAD_WIRE_PLAYSTATION) == PAD_WIRE_PLAYSTATION);
         printf("HID driver, no DualSense (the default):\n");
         int a = run(@"1. Xbox pad the HID driver cannot parse".UTF8String, YES, xbox, 8, 0, 0);
         CHECK(a >= 1 && a <= 5);                 // taken by GameController after a few scans
@@ -277,7 +293,7 @@ int main(void) {
         CHECK([h1 assignedCount] == 0);          // released
         CHECK(h1.unregisterCalls == 1);
         CHECK(h1.hapticsCleanups == 1);
-        CHECK(gRemovalPackets == 0);             // player 0 stays on the host: the HID driver's next packet is for the same pad
+        CHECK(gRemovalPackets == 0);             // never announced: nothing to free on the host
         CHECK([[gLog componentsJoinedByString:@"\n"] containsString:@"releasing GameController pad"]);
         ControllerSupport *h2 = runHandoff("12. the HID driver delivers before the fallback fires", xbox, 16, 2, -1, NO);
         CHECK(h2.attached.count == 0);
@@ -288,6 +304,11 @@ int main(void) {
         CHECK(h3.unregisterCalls == 1);
         CHECK(gRemovalPackets == 1 && gRemovalPlayer == 1 && gRemovalMask == 1);   // player 1's bit cleared, player 0 kept
         CHECK([h3 assignedCount] == 1);          // the other pad is untouched
+        // The fallback had announced the pad as player 0. The HID driver announces its pad under a number of its own (it no
+        // longer sends as player 0), so the fallback's pad is freed on the host, player 0 included.
+        ControllerSupport *h4 = runHandoff("14. the fallback had announced the pad as player 0", xbox, 16, 8, 0, NO);
+        CHECK(h4.unregisterCalls == 1);
+        CHECK(gRemovalPackets == 1 && gRemovalPlayer == 0 && gRemovalMask == 0);
         printf("System controller driver (MFi):\n");
         int e = run("5. Xbox pad", NO, xbox, 14, 0, 0);
         CHECK(e == 1);                           // unchanged: every supported pad at once
@@ -296,6 +317,7 @@ int main(void) {
     return failures ? 1 : 0;
 }
 '''
+harness = harness.replace('FAMILY_FN_HERE', family_fn)
 harness = harness.replace('@"1. Xbox pad the HID driver cannot parse".UTF8String', '"1. Xbox pad the HID driver cannot parse"')
 harness = harness.replace("run(@\"1.", "run(\"1.")
 
