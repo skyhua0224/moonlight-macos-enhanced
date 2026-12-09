@@ -106,6 +106,12 @@ jobs:
       if: matrix.variant == 'arm64'
       run: sh tests/mdns-policy/run.sh
 
+    # Wake must reach the first wake packet at once: the broadcast goes first, a stored "address:port" loses its port
+    # and a name is resolved off the caller's thread, so a slow DNS cannot hold the packets back (#148).
+    - name: Wake-on-LAN timing tests
+      if: matrix.variant == 'arm64'
+      run: sh tests/wake-on-lan/run.sh
+
     # The discovery switch reader and the quiet rules (NetworkQuiet.swift) the mDNS policy relies on.
     - name: Network quiet tests
       if: matrix.variant == 'arm64'
