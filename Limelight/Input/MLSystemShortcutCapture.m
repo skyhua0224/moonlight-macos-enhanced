@@ -5,6 +5,7 @@
 
 #import "MLSystemShortcutCapture.h"
 #import "MLSystemGestureBlocker.h"
+#import "MLSystemShortcutRules.h"
 #import "Logger.h"
 #import <ApplicationServices/ApplicationServices.h>
 #import <Carbon/Carbon.h>
@@ -14,7 +15,15 @@ typedef struct {
     uint64_t captured;
     uint64_t reenabled;
     BOOL loggedFirstCapture;
+    // The user's custom pass-through keys. Set and read on the main run loop, where the tap runs.
+    MLPassThroughKey custom[ML_PASS_THROUGH_KEY_CAPACITY];
+    size_t customCount;
 } MLShortcutTapState;
+
+_Static_assert(MLKeyFlagShift == kCGEventFlagMaskShift && MLKeyFlagControl == kCGEventFlagMaskControl &&
+               MLKeyFlagOption == kCGEventFlagMaskAlternate && MLKeyFlagCommand == kCGEventFlagMaskCommand &&
+               MLKeyFlagFunction == kCGEventFlagMaskSecondaryFn, "tap flag bits");
+_Static_assert(MLKeyCodeSpace == kVK_Space && MLKeyCodeEscape == kVK_Escape && MLKeyCodeQ == kVK_ANSI_Q, "key codes");
 
 static BOOL MLIsFunctionKeyCode(int64_t keyCode) {
     switch (keyCode) {
@@ -28,22 +37,12 @@ static BOOL MLIsFunctionKeyCode(int64_t keyCode) {
     }
 }
 
-// System shortcuts all carry Command or Control, or sit on a function key.
-// Force Quit (⌥⌘Esc) and Lock Screen (⌃⌘Q) stay with macOS so the Mac can
-// always be recovered.
-static BOOL MLShouldCaptureKeyEvent(CGEventRef event) {
-    CGEventFlags flags = CGEventGetFlags(event);
+// What the tap takes is decided in MLSystemShortcutRules.h: Command or Control chords, function keys, Option+Space and the
+// user's pass-through keys. Force Quit and Lock Screen stay with macOS.
+static BOOL MLShouldCaptureKeyEvent(CGEventRef event, const MLShortcutTapState *state) {
     int64_t keyCode = CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
-    BOOL command = (flags & kCGEventFlagMaskCommand) != 0;
-    BOOL control = (flags & kCGEventFlagMaskControl) != 0;
-    BOOL option = (flags & kCGEventFlagMaskAlternate) != 0;
-    if (command && option && keyCode == kVK_Escape) {
-        return NO;
-    }
-    if (command && control && keyCode == kVK_ANSI_Q) {
-        return NO;
-    }
-    return command || control || MLIsFunctionKeyCode(keyCode);
+    return MLShouldCaptureSystemShortcut((uint64_t)CGEventGetFlags(event), keyCode, MLIsFunctionKeyCode(keyCode),
+                                         state->custom, state->customCount);
 }
 
 static CGEventRef MLSystemShortcutTapCallback(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *userInfo) {
@@ -63,7 +62,7 @@ static CGEventRef MLSystemShortcutTapCallback(CGEventTapProxy proxy, CGEventType
         return event;
     }
 
-    if ((type != kCGEventKeyDown && type != kCGEventKeyUp) || !MLShouldCaptureKeyEvent(event)) {
+    if ((type != kCGEventKeyDown && type != kCGEventKeyUp) || !MLShouldCaptureKeyEvent(event, state)) {
         return event;
     }
 
@@ -131,6 +130,20 @@ static CGEventRef MLSystemShortcutTapCallback(CGEventTapProxy proxy, CGEventType
     _source = source;
     Log(LOG_I, @"[keyboard] system shortcut tap installed reason=%@", reason);
     return YES;
+}
+
+- (void)setPassThroughKeys:(const MLPassThroughKey *)keys count:(NSUInteger)count {
+    MLShortcutTapState *state = _state;
+    if (state == NULL) {
+        return;
+    }
+    size_t kept = 0;
+    for (NSUInteger i = 0; i < count && kept < ML_PASS_THROUGH_KEY_CAPACITY; i++) {
+        state->custom[kept].keyCode = keys[i].keyCode;
+        state->custom[kept].flags = keys[i].flags & MLKeyFlagRelevant;
+        kept++;
+    }
+    state->customCount = kept;
 }
 
 - (void)removeWithReason:(NSString *)reason {

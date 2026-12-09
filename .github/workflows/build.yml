@@ -126,6 +126,10 @@ jobs:
         python3 tests/key-repeat/run.py
         python3 tests/key-synthetic-command/run.py
 
+    - name: System shortcut capture tests
+      if: matrix.variant == 'arm64'
+      run: sh tests/system-shortcut-capture/run.sh
+
     - name: Release mouse shortcut tests
       if: matrix.variant == 'arm64'
       run: sh tests/release-shortcut-key/run.sh

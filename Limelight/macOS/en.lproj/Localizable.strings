@@ -911,6 +911,13 @@
 "Translation Rule System Shortcut Warning" = "A macOS system shortcut: the rule needs Capture System Shortcuts and Accessibility access, or macOS acts on it too.";
 "Shortcut needs system shortcut capture" = "A system shortcut: turn on Capture System Shortcuts to use it as a trigger.";
 "Shortcut never captured" = "Force Quit (⌥⌘Esc) and Lock Screen (⌃⌘Q) always stay with macOS and can't be used as triggers.";
+"System Shortcut Pass-Through" = "System Shortcut Pass-Through";
+"System Shortcut Pass-Through detail" = "Key combinations that Capture System Shortcuts also takes from macOS and other apps' global hotkeys, and sends to the host. ⌥Space is taken by default. Force Quit and Lock Screen stay with macOS.";
+"System Shortcut Pass-Through needs capture" = "Applies only while Capture System Shortcuts is on and Accessibility access is granted.";
+"No pass-through keys" = "No keys added.";
+"Add Key" = "Add Key";
+"Pass-through capture note" = "Press the key combination to add. It needs at least one modifier. Esc cancels.";
+"Pass-through list full" = "The list is full.";
 "Translation Rule Needs Capture" = "A system shortcut: works only while Capture System Shortcuts is on.";
 "Precision Touchpad Gesture Permission Title" = "Block macOS gestures while streaming?";
 "Precision Touchpad Gesture Permission Message" = "Moonlight can keep three- and four-finger macOS gestures, such as Mission Control and swiping between Spaces, from also acting on this Mac while the trackpad is sent to Windows. This needs Accessibility access. Without it the precision touchpad still works, but those gestures also trigger on the Mac.";
