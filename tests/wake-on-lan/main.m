@@ -17,6 +17,9 @@ static const int kPorts[] = {7, 9, 47998, 47999, 48000};
 static int gSock4[NPORTS];
 static int gSock6 = -1;
 static int gFailures = 0;
+// Some hosts (CI runners among them) do not loop a 255.255.255.255 datagram back to a local listener; the broadcast
+// checks are skipped there and reported as SKIP, the unicast and timing checks still run.
+static BOOL gBroadcastLoops = NO;
 
 static double nowMs(void) {
     struct timeval tv;
@@ -85,6 +88,30 @@ static NSData *expectedPayload(void) {
     return d;
 }
 
+static void skip(NSString *what) { printf("  SKIP %s (broadcast does not loop back on this host)\n", what.UTF8String); }
+
+// Sends one broadcast datagram to port 9 and reports whether the local listener sees it within 500 ms.
+static BOOL probeBroadcastLoopback(void) {
+    int s = socket(AF_INET, SOCK_DGRAM, 0);
+    int yes = 1;
+    setsockopt(s, SOL_SOCKET, SO_BROADCAST, &yes, sizeof(yes));
+    struct sockaddr_in to = {.sin_len = sizeof(to), .sin_family = AF_INET, .sin_port = htons(9)};
+    to.sin_addr.s_addr = htonl(INADDR_BROADCAST);
+    const char probe[] = "alk-broadcast-probe";
+    sendto(s, probe, sizeof(probe), 0, (struct sockaddr *)&to, sizeof(to));
+    close(s);
+    BOOL seen = NO;
+    double deadline = nowMs() + 500;
+    while (nowMs() < deadline) {
+        fd_set set; FD_ZERO(&set); FD_SET(gSock4[1], &set);
+        struct timeval tv = {0, 20000};
+        if (select(gSock4[1] + 1, &set, NULL, NULL, &tv) <= 0) continue;
+        char buf[64];
+        if (recv(gSock4[1], buf, sizeof(buf), 0) > 0) seen = YES;
+    }
+    return seen;
+}
+
 static void check(BOOL ok, NSString *what) {
     printf("  %s %s\n", ok ? "PASS" : "FAIL", what.UTF8String);
     if (!ok) gFailures++;
@@ -105,12 +132,15 @@ static void run(NSString *name, NSString *local, NSString *external, NSString *a
     Seen seen = collect(t0, 40000, expected);
     printf("  wakeHost returned after %.0f ms; first packet %s after %.0f ms (from %s), %d packets\n", returned,
            seen.count ? "arrived" : "never arrived", seen.firstMs, seen.count ? seen.from : "-", seen.count);
-    check(seen.count > 0 && seen.firstMs <= firstWithinMs, [NSString stringWithFormat:@"first packet within %.0f ms of the click", firstWithinMs]);
+    NSString *firstWhat = [NSString stringWithFormat:@"first packet within %.0f ms of the click", firstWithinMs];
+    if (unicastPackets == 0 && !gBroadcastLoops) skip(firstWhat);  // only the broadcast could arrive here
+    else check(seen.count > 0 && seen.firstMs <= firstWithinMs, firstWhat);
     check(returned <= returnWithinMs, [NSString stringWithFormat:@"wakeHost does not block its caller for more than %.0f ms", returnWithinMs]);
     // Sent to 127.0.0.1 / ::1 itself: one packet per wake port, not one per socket type. The broadcast copies
     // (source = the address of this Mac) vary with how the interface loops them back, so they only have to exist.
     check(seen.loopback == unicastPackets, [NSString stringWithFormat:@"exactly %d packets to the stored address (one per wake port)", unicastPackets]);
-    check(seen.count > seen.loopback, @"the broadcast was sent as well");
+    if (gBroadcastLoops) check(seen.count > seen.loopback, @"the broadcast was sent as well");
+    else skip(@"the broadcast was sent as well");
     check(seen.count == 0 || seen.payloadOk, @"every packet is 6x FF + 16x MAC");
 }
 
@@ -118,6 +148,8 @@ int main(void) {
     @autoreleasepool {
         for (int i = 0; i < NPORTS; i++) gSock4[i] = listenOn(AF_INET, kPorts[i]);
         gSock6 = listenOn(AF_INET6, 9);
+        gBroadcastLoops = probeBroadcastLoopback();
+        printf("broadcast loopback: %s\n", gBroadcastLoops ? "yes" : "no");
         printf("SLOWDNS_MS=%s\n", getenv("SLOWDNS_MS") ?: "(unset)");
         // What the app stores for a host reached on a custom port: the "address:port" string.
         run(@"A. ported addresses (as stored for a host on a custom port)", @"127.0.0.1:47989", @"127.0.0.1:47989",
