@@ -71,9 +71,19 @@ static void testHashes(CryptoManager* cm) {
     NSData* abc = [@"abc" dataUsingEncoding:NSASCIIStringEncoding];
     CHECK([[cm SHA1HashData:abc] isEqualToData:hex("a9993e364706816aba3e25717850c26c9cd0d89d")], "SHA-1");
     CHECK([[cm SHA256HashData:abc] isEqualToData:hex("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")], "SHA-256");
-    NSData* salted = [@"saltPIN" dataUsingEncoding:NSASCIIStringEncoding];
-    CHECK([[cm createAESKeyFromSaltSHA1:salted] length] == 16, "SHA-1 key length");
-    CHECK([[cm createAESKeyFromSaltSHA256:salted] isEqualToData:[[cm SHA256HashData:salted] subdataWithRange:NSMakeRange(0, 16)]], "SHA-256 key");
+    // Pairing uses a 16-byte salt followed by the four ASCII PIN digits
+    // for AES key derivation. Only the salt is sent to the server.
+    NSData* salt = hex("000102030405060708090a0b0c0d0e0f");
+    NSData* pin = [@"0123" dataUsingEncoding:NSASCIIStringEncoding];
+
+    NSMutableData* saltedPIN = [salt mutableCopy];
+    [saltedPIN appendData:pin];
+
+    CHECK(salt.length == 16, "Pairing salt length");
+    CHECK(saltedPIN.length == 20, "Pairing salted PIN length");
+
+    CHECK([[cm createAESKeyFromSaltSHA1:saltedPIN] isEqualToData:hex("821c6f3a76c19850ac5a23e98a3e22e8")], "Pairing AES key (SHA-1)");
+    CHECK([[cm createAESKeyFromSaltSHA256:saltedPIN] isEqualToData:hex("3bbc0732d79ca30907851a2df5205a86")], "Pairing AES key (SHA-256)");
 
     // RFC 4231 test case 1 and RFC 2202 test case 1.
     unsigned char out[EVP_MAX_MD_SIZE]; unsigned int n = 0;

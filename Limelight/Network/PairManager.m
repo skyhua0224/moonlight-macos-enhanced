@@ -111,7 +111,8 @@
     }];
 #endif
     
-    NSData* salt = [self saltPIN:PIN];
+    NSData* salt = [Utils randomBytes:16];
+    NSData* saltedPIN = [self concatData:salt with:[PIN dataUsingEncoding:NSUTF8StringEncoding]];
     Log(LOG_I, @"PIN: %@, saltedPIN: %@", PIN, salt);
     
     HttpResponse* pairResp = [[HttpResponse alloc] init];
@@ -137,11 +138,11 @@
     // Gen 7 servers use SHA256 to get the key
     int hashLength;
     if (serverMajorVersion >= 7) {
-        aesKey = [cryptoMan createAESKeyFromSaltSHA256:salt];
+        aesKey = [cryptoMan createAESKeyFromSaltSHA256:saltedPIN];
         hashLength = 32;
     }
     else {
-        aesKey = [cryptoMan createAESKeyFromSaltSHA1:salt];
+        aesKey = [cryptoMan createAESKeyFromSaltSHA1:saltedPIN];
         hashLength = 20;
     }
     
@@ -245,13 +246,6 @@
                      arc4random() % 10, arc4random() % 10,
                      arc4random() % 10, arc4random() % 10];
     return PIN;
-}
-
-- (NSData*) saltPIN:(NSString*)PIN {
-    NSMutableData* saltedPIN = [[NSMutableData alloc] initWithCapacity:20];
-    [saltedPIN appendData:[Utils randomBytes:16]];
-    [saltedPIN appendBytes:[PIN UTF8String] length:4];
-    return saltedPIN;
 }
 
 @end
