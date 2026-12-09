@@ -1892,6 +1892,7 @@ highFreqMotor:(unsigned short)highFreqMotor {
         return hid.hidInputValueCount + hid.hidInputReportCount;
     };
     self.controllerSupport.hidDiagnosticProvider = ^NSString *{ return [hidReportOwner.hidSupport hidDiagnosticSummary] ?: @"HID side: not running"; };
+    self.hidSupport.hidTakesPadHandler = ^{ [hidReportOwner.controllerSupport releaseHIDFallbackPadsToHIDDriver]; };
     [self configurePrecisionTouchpadInput];
     [self configureDirectTouchInputWithVideoWidth:streamConfig.width height:streamConfig.height stretch:streamConfig.stretchToFill];
     [self refreshTextInputConfiguration];

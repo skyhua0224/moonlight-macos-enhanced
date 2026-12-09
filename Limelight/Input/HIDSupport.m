@@ -7,6 +7,7 @@
 //
 #import "HIDSupport_Internal.h"
 #import "DS5PadPresence.h"
+#import "XboxHIDLayout.h"
 #import "KeyboardRouting.h"
 
 #import <IOKit/hid/IOHIDElement.h>
@@ -905,6 +906,15 @@ static short HIDVirtualKeyForTypedCharacter(UniChar character) {
         NSLog(@"[controller-send] hid %s player=%d mask=0x%x pads=%ld seen=%d (packet %lu)", kind, player, mask,
               (long)self.hidGamepadDeviceCount, self.hidGamepadReportSeen ? 1 : 0, count);
     }
+}
+
+// The first parsed value or report of a real pad opens the send gate. GameController may already hold that pad through
+// the fallback (it took the pad because the HID side was silent): it lets go first, so one pad never sends on both paths.
+- (void)markHIDGamepadReportSeen {
+    if (self.hidGamepadReportSeen) return;
+    void (^handler)(void) = self.hidTakesPadHandler;
+    if (handler != nil) handler();
+    self.hidGamepadReportSeen = YES;
 }
 
 - (void)sendControllerEvent {
@@ -1908,6 +1918,192 @@ static unsigned short HIDPositionalKeyCode(unsigned short macKeyCode) {
     }
 }
 
+// ---- Xbox-family pads as HID values (#139) ------------------------------------------------------------------
+// The decoding lives in XboxHIDLayout.h (layout chosen from the descriptor the pad declares). This part applies it to
+// the shared controller state, opens the HID send gate on the first value of a decoded control, and writes one log line
+// per control change naming what it decoded to, so a user's log shows the mapping. Main thread only: the manager's
+// callbacks run on the main run loop.
+
+enum { kHIDXboxPadCapacity = 16, kHIDXboxLogWindowSeconds = 60, kHIDXboxLogLineCap = 600 };
+
+typedef struct {
+    uintptr_t device;
+    xbox_hid_layout layout;
+    BOOL kingKong;
+    CFAbsoluteTime firstValueAt;
+    int linesLogged;
+    BOOL controlDown[XBOX_CONTROL_COUNT];
+    BOOL haveAxis[XBOX_AXIS_COUNT];
+    int lastAxis[XBOX_AXIS_COUNT];
+    unsigned hatMask;
+} HIDXboxPadState;
+
+static HIDXboxPadState sHIDXboxPads[kHIDXboxPadCapacity];
+static int sHIDXboxPadCount = 0;
+
+static xbox_descriptor_facts HIDXboxDescriptorFacts(IOHIDDeviceRef device) {
+    xbox_descriptor_facts facts = {0, false, false};
+    CFArrayRef elements = IOHIDDeviceCopyMatchingElements(device, NULL, kIOHIDOptionsTypeNone);
+    if (elements == NULL) return facts;
+    for (CFIndex i = 0; i < CFArrayGetCount(elements); i++) {
+        IOHIDElementRef element = (IOHIDElementRef)CFArrayGetValueAtIndex(elements, i);
+        const IOHIDElementType type = IOHIDElementGetType(element);
+        if (type != kIOHIDElementTypeInput_Misc && type != kIOHIDElementTypeInput_Button && type != kIOHIDElementTypeInput_Axis) continue;
+        const uint32_t page = IOHIDElementGetUsagePage(element);
+        const uint32_t usage = IOHIDElementGetUsage(element);
+        if (page == kHIDPage_Button && usage > facts.max_button_usage) facts.max_button_usage = usage;
+        if (page == kHIDPage_GenericDesktop && usage == kHIDUsage_GD_Rx) facts.has_rx = true;
+        if (page == kHIDPage_GenericDesktop && usage == kHIDUsage_GD_Ry) facts.has_ry = true;
+    }
+    CFRelease(elements);
+    return facts;
+}
+
+static const char *HIDXboxFamilyName(BOOL kingKong) { return kingKong ? "kingkong" : "xbox"; }
+
+// The state of one pad, created on first sight; its layout is read from the device once and logged.
+static HIDXboxPadState *HIDXboxPadStateFor(IOHIDDeviceRef device, BOOL kingKong) {
+    for (int i = 0; i < sHIDXboxPadCount; i++) {
+        if (sHIDXboxPads[i].device == (uintptr_t)device) return &sHIDXboxPads[i];
+    }
+    if (sHIDXboxPadCount >= kHIDXboxPadCapacity) sHIDXboxPadCount = kHIDXboxPadCapacity - 1;  // reuse the last slot
+    HIDXboxPadState *pad = &sHIDXboxPads[sHIDXboxPadCount++];
+    memset(pad, 0, sizeof *pad);
+    pad->device = (uintptr_t)device;
+    pad->kingKong = kingKong;
+    const xbox_descriptor_facts facts = HIDXboxDescriptorFacts(device);
+    pad->layout = kingKong ? xbox_layout_kingkong() : xbox_layout_from_descriptor(facts);
+    Log(LOG_I, @"[hid-pad] %s vid=0x%04x pid=0x%04x layout: buttons=%s axes=%s (descriptor declares button usages up to %u, Rx=%d Ry=%d)%s",
+        HIDXboxFamilyName(kingKong), usbIdFromDevice(device, @kIOHIDVendorIDKey), usbIdFromDevice(device, @kIOHIDProductIDKey),
+        xbox_button_layout_name(pad->layout.buttons), xbox_axis_layout_name(pad->layout.axes), facts.max_button_usage,
+        facts.has_rx ? 1 : 0, facts.has_ry ? 1 : 0, kingKong ? " (fixed for this model)" : "");
+    return pad;
+}
+
+static void HIDXboxForgetDevice(IOHIDDeviceRef device) {
+    for (int i = 0; i < sHIDXboxPadCount; i++) {
+        if (sHIDXboxPads[i].device != (uintptr_t)device) continue;
+        sHIDXboxPads[i] = sHIDXboxPads[sHIDXboxPadCount - 1];
+        sHIDXboxPadCount--;
+        return;
+    }
+}
+
+static int HIDXboxFlagForControl(xbox_control control) {
+    switch (control) {
+        case XBOX_CONTROL_A: return A_FLAG;
+        case XBOX_CONTROL_B: return B_FLAG;
+        case XBOX_CONTROL_X: return X_FLAG;
+        case XBOX_CONTROL_Y: return Y_FLAG;
+        case XBOX_CONTROL_LB: return LB_FLAG;
+        case XBOX_CONTROL_RB: return RB_FLAG;
+        case XBOX_CONTROL_VIEW: return BACK_FLAG;
+        case XBOX_CONTROL_MENU: return PLAY_FLAG;
+        case XBOX_CONTROL_GUIDE: return SPECIAL_FLAG;
+        case XBOX_CONTROL_SHARE: return MISC_FLAG;
+        case XBOX_CONTROL_LS: return LS_CLK_FLAG;
+        case XBOX_CONTROL_RS: return RS_CLK_FLAG;
+        default: return 0;
+    }
+}
+
+// Control lines are logged for the first minute of a pad's input and whenever input diagnostics are on, up to a cap.
+static BOOL HIDXboxShouldLog(HIDSupport *self, HIDXboxPadState *pad, CFAbsoluteTime now) {
+    if (self.inputDiagnosticsEnabled) return YES;
+    return now - pad->firstValueAt <= kHIDXboxLogWindowSeconds && pad->linesLogged < kHIDXboxLogLineCap;
+}
+
+static void HIDHandleXboxFamilyValue(HIDSupport *self, IOHIDDeviceRef device, IOHIDElementRef element, uint32_t page,
+                                     uint32_t usage, CFIndex value, BOOL kingKong) {
+    HIDXboxPadState *pad = HIDXboxPadStateFor(device, kingKong);
+    xbox_usage_meaning meaning = xbox_decode_usage(pad->layout, page, usage);
+    if (kingKong && page == kHIDPage_Button && usage == 133) meaning.control = XBOX_CONTROL_GUIDE;
+    if (!xbox_usage_recognised(meaning)) return;
+
+    const CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (pad->firstValueAt == 0) pad->firstValueAt = now;
+    const char *family = HIDXboxFamilyName(kingKong);
+    // A value of a decoded control from a real pad: from here on the HID driver carries it, and GameController must not.
+    if (!self.hidGamepadReportSeen) {
+        Log(LOG_I, @"[hid-pad] %s: the HID driver carries this pad from its first decoded value (page=0x%x usage=0x%x raw=%ld)", family, page, usage,
+            (long)value);
+    }
+    [self markHIDGamepadReportSeen];
+    const BOOL log = HIDXboxShouldLog(self, pad, now);
+
+    if (meaning.control != XBOX_CONTROL_NONE) {
+        const BOOL down = value != 0;
+        if (pad->controlDown[meaning.control] == down) return;
+        pad->controlDown[meaning.control] = down;
+        [self updateButtonFlags:HIDXboxFlagForControl(meaning.control) state:down];
+        if (log) {
+            pad->linesLogged++;
+            Log(LOG_I, @"[hid-pad] %s %s %s (page=0x%x usage=0x%x raw=%ld)", family, xbox_control_name(meaning.control), down ? "down" : "up", page, usage,
+                (long)value);
+        }
+        return;
+    }
+
+    const int64_t low = IOHIDElementGetLogicalMin(element);
+    const int64_t high = IOHIDElementGetLogicalMax(element);
+    int decoded = 0;
+    switch (meaning.axis) {
+        case XBOX_AXIS_LEFT_X:
+            decoded = xbox_stick_value(value, low, high, false);
+            self.controller.lastLeftStickX = (short)decoded;
+            break;
+        case XBOX_AXIS_LEFT_Y:
+            decoded = xbox_stick_value(value, low, high, true);
+            self.controller.lastLeftStickY = (short)decoded;
+            break;
+        case XBOX_AXIS_RIGHT_X:
+            decoded = xbox_stick_value(value, low, high, false);
+            self.controller.lastRightStickX = (short)decoded;
+            break;
+        case XBOX_AXIS_RIGHT_Y:
+            decoded = xbox_stick_value(value, low, high, true);
+            self.controller.lastRightStickY = (short)decoded;
+            break;
+        case XBOX_AXIS_LEFT_TRIGGER:
+            decoded = xbox_trigger_value(value, low, high);
+            self.controller.lastLeftTrigger = (unsigned char)decoded;
+            break;
+        case XBOX_AXIS_RIGHT_TRIGGER:
+            decoded = xbox_trigger_value(value, low, high);
+            self.controller.lastRightTrigger = (unsigned char)decoded;
+            break;
+        case XBOX_AXIS_HAT: {
+            const unsigned mask = xbox_hat_mask(value, low, high);
+            if (mask == pad->hatMask) return;
+            pad->hatMask = mask;
+            // The four directions are set together: moving from up to right must release up.
+            [self updateButtonFlags:UP_FLAG | RIGHT_FLAG | DOWN_FLAG | LEFT_FLAG state:NO];
+            if (mask & XBOX_DPAD_UP) [self updateButtonFlags:UP_FLAG state:YES];
+            if (mask & XBOX_DPAD_RIGHT) [self updateButtonFlags:RIGHT_FLAG state:YES];
+            if (mask & XBOX_DPAD_DOWN) [self updateButtonFlags:DOWN_FLAG state:YES];
+            if (mask & XBOX_DPAD_LEFT) [self updateButtonFlags:LEFT_FLAG state:YES];
+            if (log) {
+                pad->linesLogged++;
+                Log(LOG_I, @"[hid-pad] %s dpad %s%s%s%s%s (page=0x%x usage=0x%x raw=%ld)", family, mask == 0 ? "neutral" : "",
+                    (mask & XBOX_DPAD_UP) ? "up " : "", (mask & XBOX_DPAD_RIGHT) ? "right " : "", (mask & XBOX_DPAD_DOWN) ? "down " : "",
+                    (mask & XBOX_DPAD_LEFT) ? "left " : "", page, usage, (long)value);
+            }
+            return;
+        }
+        default:
+            return;
+    }
+    const BOOL isTrigger = meaning.axis == XBOX_AXIS_LEFT_TRIGGER || meaning.axis == XBOX_AXIS_RIGHT_TRIGGER;
+    if (log && xbox_axis_should_log(pad->lastAxis[meaning.axis], decoded, isTrigger ? XBOX_TRIGGER_LOG_STEP : XBOX_STICK_LOG_STEP,
+                                    pad->haveAxis[meaning.axis])) {
+        pad->haveAxis[meaning.axis] = YES;
+        pad->lastAxis[meaning.axis] = decoded;
+        pad->linesLogged++;
+        Log(LOG_I, @"[hid-pad] %s %s = %d (page=0x%x usage=0x%x raw=%ld range=%lld..%lld)", family, xbox_axis_name(meaning.axis), decoded, page, usage,
+            (long)value, (long long)low, (long long)high);
+    }
+}
+
 // ---- HID delivery diagnostics (#139) -------------------------------------------------------------------------
 // A pad GameController lists while IOHIDManager says nothing about it needs a log that tells the causes apart: Input
 // Monitoring not granted, the manager or device failing to open, a firmware whose HID layout differs, or values that
@@ -2060,240 +2256,12 @@ void myHIDCallback(void* context, IOReturn result, void* sender, IOHIDValueRef v
     self.hidInputValueCount += 1;
     HIDLogFirstValue(device, usagePage, usage, intValue);
     
-    // Note (#139): neither the Xbox nor the KingKong branch below ever sets hidGamepadReportSeen, and sendControllerEvent
-    // sends nothing until it is set. A pad parsed here is therefore never carried by the HID driver; GameController takes
-    // it through the fallback in ControllerSupport (considerHIDFallbackForGCController:).
+    // Xbox and KingKong pads arrive as values. The layout is read from the descriptor (XboxHIDLayout.h); the first value
+    // of a decoded control opens the send gate, which before #139 was set only by the PlayStation and Switch report parsers.
     if (isXbox(device)) {
-        switch (usagePage) {
-            case kHIDPage_GenericDesktop:
-                switch (usage) {
-                    case kHIDUsage_GD_X:
-                        self.controller.lastLeftStickX = MIN((intValue - 32768), 32767);
-                        break;
-                    case kHIDUsage_GD_Y:
-                        self.controller.lastLeftStickY = MIN(-(intValue - 32768), 32767);
-                        break;
-                    case kHIDUsage_GD_Z:
-                        self.controller.lastRightStickX = MIN((intValue - 32768), 32767);
-                        break;
-                    case kHIDUsage_GD_Rz:
-                        self.controller.lastRightStickY = MIN(-(intValue - 32768), 32767);
-                        break;
-                        
-                    case kHIDUsage_GD_Hatswitch:
-                        switch (intValue) {
-                            case 1:
-                                [self updateButtonFlags:UP_FLAG state:YES];
-                                break;
-                            case 2:
-                                [self updateButtonFlags:UP_FLAG | RIGHT_FLAG state:YES];
-                                break;
-                            case 3:
-                                [self updateButtonFlags:RIGHT_FLAG state:YES];
-                                break;
-                            case 4:
-                                [self updateButtonFlags:DOWN_FLAG | RIGHT_FLAG state:YES];
-                                break;
-                            case 5:
-                                [self updateButtonFlags:DOWN_FLAG state:YES];
-                                break;
-                            case 6:
-                                [self updateButtonFlags:DOWN_FLAG | LEFT_FLAG state:YES];
-                                break;
-                            case 7:
-                                [self updateButtonFlags:LEFT_FLAG state:YES];
-                                break;
-                            case 8:
-                                [self updateButtonFlags:UP_FLAG | LEFT_FLAG state:YES];
-                                break;
-
-                            case 0:
-                                [self updateButtonFlags:UP_FLAG | RIGHT_FLAG | DOWN_FLAG | LEFT_FLAG state:NO];
-                                break;
-
-                            default:
-                                break;
-                        }
-
-                    default:
-                        break;
-                }
-            case kHIDPage_Simulation:
-                switch (usage) {
-                    case kHIDUsage_Sim_Brake:
-                        self.controller.lastLeftTrigger = intValue;
-                        break;
-                    case kHIDUsage_Sim_Accelerator:
-                        self.controller.lastRightTrigger = intValue;
-                        break;
-
-                    default:
-                        break;
-                }
-
-            case kHIDPage_Button:
-                switch (usage) {
-                    case 1:
-                        [self updateButtonFlags:A_FLAG state:intValue];
-                        break;
-                    case 2:
-                        [self updateButtonFlags:B_FLAG state:intValue];
-                        break;
-                    case 4:
-                        [self updateButtonFlags:X_FLAG state:intValue];
-                        break;
-                    case 5:
-                        [self updateButtonFlags:Y_FLAG state:intValue];
-                        break;
-                    case 7:
-                        [self updateButtonFlags:LB_FLAG state:intValue];
-                        break;
-                    case 8:
-                        [self updateButtonFlags:RB_FLAG state:intValue];
-                        break;
-                    case 11:
-                        [self updateButtonFlags:BACK_FLAG state:intValue];
-                        break;
-                    case 12:
-                        [self updateButtonFlags:PLAY_FLAG state:intValue];
-                        break;
-                    case 13:
-                        [self updateButtonFlags:SPECIAL_FLAG state:intValue];
-                        break;
-
-                        
-                    default:
-                        break;
-                }
-                
-            case kHIDPage_Consumer:
-                switch (usage) {
-                    case kHIDUsage_Csmr_ACBack:
-                        [self updateButtonFlags:BACK_FLAG state:intValue];
-                        break;
-                    case kHIDUsage_Csmr_ACHome:
-                        [self updateButtonFlags:SPECIAL_FLAG state:intValue];
-                        break;
-                    case 14:
-                        [self updateButtonFlags:LS_CLK_FLAG state:intValue];
-                        break;
-                    case 15:
-                        [self updateButtonFlags:RS_CLK_FLAG state:intValue];
-                        break;
-
-                    default:
-                        break;
-                }
-                
-            default:
-                break;
-        }
+        HIDHandleXboxFamilyValue(self, device, elem, usagePage, usage, intValue, NO);
     } else if (isKingKong(device)) {
-        switch (usagePage) {
-            case kHIDPage_GenericDesktop:
-                switch (usage) {
-                    case kHIDUsage_GD_X:
-                        self.controller.lastLeftStickX = MAX(MIN((intValue - 32768), 32767), -32768);
-                        break;
-                    case kHIDUsage_GD_Y:
-                        self.controller.lastLeftStickY = MAX(MIN(-(intValue - 32768), 32767), -32768);
-                        break;
-                    case kHIDUsage_GD_Rx:
-                        self.controller.lastRightStickX = MAX(MIN((intValue - 32768), 32767), -32768);
-                        break;
-                    case kHIDUsage_GD_Ry:
-                        self.controller.lastRightStickY = MAX(MIN(-(intValue - 32768), 32767), -32768);
-                        break;
-                    case kHIDUsage_GD_Z:
-                        self.controller.lastLeftTrigger = (unsigned char)((int)intValue / 4);
-                        break;
-                    case kHIDUsage_GD_Rz:
-                        self.controller.lastRightTrigger = (unsigned char)((int)intValue / 4);
-                        break;
-                        
-                    case kHIDUsage_GD_Hatswitch:
-                        switch (intValue) {
-                            case 1:
-                                [self updateButtonFlags:UP_FLAG state:YES];
-                                break;
-                            case 2:
-                                [self updateButtonFlags:UP_FLAG | RIGHT_FLAG state:YES];
-                                break;
-                            case 3:
-                                [self updateButtonFlags:RIGHT_FLAG state:YES];
-                                break;
-                            case 4:
-                                [self updateButtonFlags:DOWN_FLAG | RIGHT_FLAG state:YES];
-                                break;
-                            case 5:
-                                [self updateButtonFlags:DOWN_FLAG state:YES];
-                                break;
-                            case 6:
-                                [self updateButtonFlags:DOWN_FLAG | LEFT_FLAG state:YES];
-                                break;
-                            case 7:
-                                [self updateButtonFlags:LEFT_FLAG state:YES];
-                                break;
-                            case 8:
-                                [self updateButtonFlags:UP_FLAG | LEFT_FLAG state:YES];
-                                break;
-
-                            case 0:
-                                [self updateButtonFlags:UP_FLAG | RIGHT_FLAG | DOWN_FLAG | LEFT_FLAG state:NO];
-                                break;
-
-                            default:
-                                break;
-                        }
-
-                    default:
-                        break;
-                }
-
-            case kHIDPage_Button:
-                switch (usage) {
-                    case 1:
-                        [self updateButtonFlags:A_FLAG state:intValue];
-                        break;
-                    case 2:
-                        [self updateButtonFlags:B_FLAG state:intValue];
-                        break;
-                    case 3:
-                        [self updateButtonFlags:X_FLAG state:intValue];
-                        break;
-                    case 4:
-                        [self updateButtonFlags:Y_FLAG state:intValue];
-                        break;
-                    case 5:
-                        [self updateButtonFlags:LB_FLAG state:intValue];
-                        break;
-                    case 6:
-                        [self updateButtonFlags:RB_FLAG state:intValue];
-                        break;
-                    case 7:
-                        [self updateButtonFlags:BACK_FLAG state:intValue];
-                        break;
-                    case 8:
-                        [self updateButtonFlags:PLAY_FLAG state:intValue];
-                        break;
-                    case 9:
-                        [self updateButtonFlags:LS_CLK_FLAG state:intValue];
-                        break;
-                    case 10:
-                        [self updateButtonFlags:RS_CLK_FLAG state:intValue];
-                        break;
-                    case 133:
-                        [self updateButtonFlags:SPECIAL_FLAG state:intValue];
-                        break;
-
-                        
-                    default:
-                        break;
-                }
-                
-            default:
-                break;
-        }
+        HIDHandleXboxFamilyValue(self, device, elem, usagePage, usage, intValue, YES);
     }
 
     if (self.controllerDriver == 0) {
@@ -2370,7 +2338,7 @@ void myHIDReportCallback (
         self.controller.lastRightStickX = (state->ucRightJoystickX - 128) * 255 + 1;
         self.controller.lastRightStickY = (state->ucRightJoystickY - 128) * -255;
         
-        self.hidGamepadReportSeen = YES;
+        [self markHIDGamepadReportSeen];
         if (self.controllerDriver == 0) {
 
             if (self.lastPS4State.rgucButtonsHatAndCounter[0] != state->rgucButtonsHatAndCounter[0] ||
@@ -2440,7 +2408,7 @@ void myHIDReportCallback (
                 axis = (short)(packet->sJoystickRight[1] - INT_MAX);
                 self.controller.lastRightStickY = axis;
                 
-                self.hidGamepadReportSeen = YES;
+                [self markHIDGamepadReportSeen];
                 if (self.controllerDriver == 0) {
                     
                     if (self.lastSimpleSwitchState.rgucButtons[0] != packet->rgucButtons[0] ||
@@ -2496,7 +2464,7 @@ void myHIDReportCallback (
                 axis = ((packet->controllerState.rgucJoystickRight[1] & 0xF0) >> 4) | (packet->controllerState.rgucJoystickRight[2] << 4);
                 self.controller.lastRightStickY = MAX(MIN((axis - 2048) * 24, INT16_MAX), INT16_MIN);
                 
-                self.hidGamepadReportSeen = YES;
+                [self markHIDGamepadReportSeen];
                 if (self.controllerDriver == 0) {
                     
                     if (self.lastSwitchState.controllerState.rgucButtons[0] != packet->controllerState.rgucButtons[0] ||
@@ -2525,6 +2493,8 @@ void myHIDDeviceMatchingCallback(void * _Nullable        context,
 
     @synchronized(self) { self.hidGamepadDeviceCount += 1; }
     HIDLogMatchedDevice(device);
+    if (isXbox(device)) (void)HIDXboxPadStateFor(device, NO);
+    else if (isKingKong(device)) (void)HIDXboxPadStateFor(device, YES);
     [self rumbleSync];
 }
 
@@ -2536,6 +2506,7 @@ void myHIDDeviceRemovalCallback(void * _Nullable        context,
 
     Log(LOG_I, @"[hid-diag] removed vid=%@ pid=%@", HIDDeviceHexProperty(device, CFSTR(kIOHIDVendorIDKey)),
         HIDDeviceHexProperty(device, CFSTR(kIOHIDProductIDKey)));
+    HIDXboxForgetDevice(device);
     BOOL lastPadGone = NO;
     @synchronized(self) {
         if (self.hidGamepadDeviceCount > 0) self.hidGamepadDeviceCount -= 1;

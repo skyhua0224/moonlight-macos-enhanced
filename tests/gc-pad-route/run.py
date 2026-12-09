@@ -37,7 +37,7 @@ def extract_method(source, signature):
 src = (root / "Limelight/Input/ControllerSupport.m").read_text()
 methods = []
 for signature in ("+(bool) isSupportedGamepad:", "- (BOOL)isDualSenseGCController:", "- (BOOL)acceptsGCController:",
-                  "- (void)considerHIDFallbackForGCController:", "- (void)warnIfHIDSilentForGCController:",
+                  "- (void)considerHIDFallbackForGCController:", "- (void)releaseHIDFallbackPadsToHIDDriver", "- (void)warnIfHIDSilentForGCController:",
                   "- (Controller *)limeControllerForGC:",
                   "- (void)scanForControllers:"):
     if signature in src:
@@ -48,6 +48,7 @@ body = body.replace("CFAbsoluteTimeGetCurrent()", "gFakeNow")
 body = body.replace("_rawHID.hasDevice ? 1u : 0u", "0u").replace("_rawHID.hasDevice ? 1 : 0", "0")
 # the scan reaches the timer only to read its argument; attachGCController:via: is recorded below
 body = body.replace("#if", "//#if")
+body = body.replace("ds5_pad_active_mask((unsigned)_controllerNumbers)", "ds5_pad_active_mask((unsigned)_controllerNumbers)")
 
 harness = r'''
 #import <Foundation/Foundation.h>
@@ -67,6 +68,8 @@ void Log(LogLevel level, NSString *fmt, ...) {
 @interface Controller : NSObject
 @property(nonatomic, strong) id gamepad;
 @property(nonatomic) NSInteger playerIndex;
+@property(nonatomic) BOOL controllerAnnounced;
+@property(nonatomic) BOOL hasSentGamepadState;
 @end
 @implementation Controller
 @end
@@ -81,7 +84,28 @@ void Log(LogLevel level, NSString *fmt, ...) {
 @implementation FakePad
 @end
 
+// What the release path talks to besides GameController: the host packet and the stream context.
+typedef void *PML_INPUT_STREAM_CONTEXT;
+static int gRemovalPackets;
+static int gRemovalPlayer = -1;
+static int gRemovalMask = -1;
+static PML_INPUT_STREAM_CONTEXT ControllerInputContext(id support) { return (PML_INPUT_STREAM_CONTEXT)0x1; }
+static BOOL LiInputContextIsInitialized(PML_INPUT_STREAM_CONTEXT ctx) { return ctx != NULL; }
+static void LiSendMultiControllerEventCtx(PML_INPUT_STREAM_CONTEXT ctx, unsigned short player, unsigned short mask, int buttons, unsigned char lt,
+                                          unsigned char rt, short lx, short ly, short rx, short ry) {
+    gRemovalPackets++;
+    gRemovalPlayer = player;
+    gRemovalMask = mask;
+}
+
+@protocol FakePresenceDelegate <NSObject>
+- (void)gamepadPresenceChanged;
+@end
+
 @interface ControllerSupport : NSObject {
+    char _controllerNumbers;
+    NSLock *_controllerStreamLock;
+    id<FakePresenceDelegate> _presenceDelegate;
     BOOL _dualSenseOnly;
     NSHashTable<GCController *> *_hidFallbackPads;
     NSMapTable<GCController *, NSNumber *> *_unclaimedScans;
@@ -96,7 +120,13 @@ void Log(LogLevel level, NSString *fmt, ...) {
 @property(nonatomic, copy) NSString * (^hidDiagnosticProvider)(void);
 @property(nonatomic, strong) NSArray *fakeList;
 @property(nonatomic, strong) NSMutableArray<NSString *> *attached;
+@property(nonatomic) int unregisterCalls;
+@property(nonatomic) int hapticsCleanups;
+@property(nonatomic) int presenceChanges;
 - (instancetype)initDualSenseOnly:(BOOL)only;
+- (void)releaseHIDFallbackPadsToHIDDriver;
+- (void)preassignPlayer0;
+- (NSUInteger)assignedCount;
 + (bool)isSupportedGamepad:(id)controller;
 - (BOOL)isDualSenseGCController:(id)controller;
 - (void)scanForControllers:(NSTimer *)timer;
@@ -107,8 +137,24 @@ void Log(LogLevel level, NSString *fmt, ...) {
     self = [super init];
     _dualSenseOnly = only;
     _controllers = [NSMutableDictionary dictionary];
+    _controllerStreamLock = [[NSLock alloc] init];
     self.attached = [NSMutableArray array];
     return self;
+}
+- (NSUInteger)assignedCount { return _controllers.count; }
+- (void)unregisterControllerCallbacks:(id)controller { self.unregisterCalls++; }
+- (void)cleanupControllerHaptics:(id)controller { self.hapticsCleanups++; }
+- (void)updateAutoOnScreenControlMode {}
+- (void)gamepadPresenceChanged { self.presenceChanges++; }
+- (void)setPresenceToSelf { _presenceDelegate = (id)self; }
+- (void)preassignPlayer0 {   // another pad (a DualSense through GameController) already holds player 0
+    Controller *other = [[Controller alloc] init];
+    other.playerIndex = 0;
+    _controllers[@0] = other;
+    _controllerNumbers |= 1;
+}
+- (void)setAnnouncedForPlayer:(NSInteger)player {
+    ((Controller *)_controllers[@(player)]).controllerAnnounced = YES;
 }
 - (void)attachGCController:(GCController *)controller via:(NSString *)via {
     if (![self acceptsGCController:controller]) return;   // the real method starts the same way
@@ -117,6 +163,7 @@ void Log(LogLevel level, NSString *fmt, ...) {
     lime.gamepad = controller;
     lime.playerIndex = (NSInteger)_controllers.count;
     _controllers[@(lime.playerIndex)] = lime;
+    _controllerNumbers |= (1 << lime.playerIndex);
     [self.attached addObject:via];
 }
 
@@ -159,6 +206,35 @@ static int run(const char *title, BOOL dualSenseOnly, FakePad *p, int ticks, int
     return attachedAt;
 }
 
+// The HID driver parses its first value at tick `hidFrom`: it calls the release first (what HIDSupport's handler does), then its
+// gate opens (the provider turns YES). Returns the support object after `ticks` scans.
+static ControllerSupport *runHandoff(const char *title, FakePad *p, int ticks, int hidFrom, NSInteger announcedPlayer, BOOL player0Taken) {
+    gLog = [NSMutableArray array];
+    gRemovalPackets = 0;
+    gRemovalPlayer = -1;
+    gRemovalMask = -1;
+    ControllerSupport *cs = [[ControllerSupport alloc] initDualSenseOnly:YES];
+    [cs setPresenceToSelf];
+    if (player0Taken) [cs preassignPlayer0];
+    __block int tick = 0;
+    cs.hidReportSeenProvider = ^BOOL{ return tick >= hidFrom; };
+    cs.hidInputCountProvider = ^NSUInteger{ return tick >= hidFrom ? 50 : 0; };
+    cs.hidDiagnosticProvider = ^NSString *{ return @"HID side: test"; };
+    cs.fakeList = @[p];
+    for (tick = 1; tick <= ticks; tick++) {
+        gFakeNow = 1000.0 + tick;
+        if (tick == hidFrom) {
+            if (announcedPlayer >= 0) [cs setAnnouncedForPlayer:announcedPlayer];
+            [cs releaseHIDFallbackPadsToHIDDriver];
+        }
+        [cs scanForControllers:nil];
+    }
+    printf("  %s\n    attached %lu time(s), assigned now %lu, released callbacks %d, removal packets %d\n", title, (unsigned long)cs.attached.count,
+           (unsigned long)[cs assignedCount], cs.unregisterCalls, gRemovalPackets);
+    for (NSString *line in gLog) printf("      log: %s\n", line.UTF8String);
+    return cs;
+}
+
 int main(void) {
     @autoreleasepool {
         FakePad *xbox = pad([GCXboxGamepad class], @"Xbox Wireless Controller", @"Xbox One");
@@ -193,6 +269,25 @@ int main(void) {
         run("10. Xbox pad silent for only 5 s", YES, xbox, 5, 0, 0);
         silent = 0; for (NSString *line in gLog) if ([line containsString:@"[hid-silent]"]) silent++;
         CHECK(silent == 0);
+        // #139: an idle Xbox pad is taken by GameController after three silent scans (tick 4); the HID driver then parses its
+        // first value (tick 8). The pad must end up with the HID driver only, and must not be taken again.
+        printf("Handoff to the HID driver:\n");
+        ControllerSupport *h1 = runHandoff("11. fallback took the pad at tick 4, the HID driver delivers from tick 8", xbox, 16, 8, -1, NO);
+        CHECK(h1.attached.count == 1);           // taken once, never again
+        CHECK([h1 assignedCount] == 0);          // released
+        CHECK(h1.unregisterCalls == 1);
+        CHECK(h1.hapticsCleanups == 1);
+        CHECK(gRemovalPackets == 0);             // player 0 stays on the host: the HID driver's next packet is for the same pad
+        CHECK([[gLog componentsJoinedByString:@"\n"] containsString:@"releasing GameController pad"]);
+        ControllerSupport *h2 = runHandoff("12. the HID driver delivers before the fallback fires", xbox, 16, 2, -1, NO);
+        CHECK(h2.attached.count == 0);
+        CHECK(h2.unregisterCalls == 0);
+        CHECK(gRemovalPackets == 0);
+        // The pad got another number (player 0 is held by a DualSense): that number is freed on the host.
+        ControllerSupport *h3 = runHandoff("13. same, but the pad is player 1", xbox, 16, 8, 1, YES);
+        CHECK(h3.unregisterCalls == 1);
+        CHECK(gRemovalPackets == 1 && gRemovalPlayer == 1 && gRemovalMask == 1);   // player 1's bit cleared, player 0 kept
+        CHECK([h3 assignedCount] == 1);          // the other pad is untouched
         printf("System controller driver (MFi):\n");
         int e = run("5. Xbox pad", NO, xbox, 14, 0, 0);
         CHECK(e == 1);                           // unchanged: every supported pad at once

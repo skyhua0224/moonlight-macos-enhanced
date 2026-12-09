@@ -86,6 +86,9 @@
 // description of the HID side for the log. A listed pad with zero deliveries for a while is warned about once (#139).
 @property(nonatomic, copy, nullable) NSUInteger (^hidInputCountProvider)(void);
 @property(nonatomic, copy, nullable) NSString * (^hidDiagnosticProvider)(void);
+/// The HID driver is about to carry its first pad: a pad taken through the GameController fallback is released so the same
+/// pad does not send on both paths. Main thread only.
+- (void)releaseHIDFallbackPadsToHIDDriver;
 // Whether a pad is assigned to this player number.
 - (BOOL)hasPlayer:(unsigned short)player;
 - (void)setGamepadMouseModeLongPressMenuEnabled:(BOOL)enabled;

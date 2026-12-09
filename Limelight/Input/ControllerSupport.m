@@ -3333,6 +3333,41 @@ static NSInteger PadAudioDefault(NSString *key, NSInteger fallback, NSInteger lo
     [self attachGCController:controller via:@"hid-fallback"];
 }
 
+// The HID driver delivered its first parsed value of a pad while GameController already holds a pad through the fallback
+// above (the pad was idle for a few scans, so the HID side looked silent). The HID driver sends as player 0, so one of the
+// two has to let go or the same pad is reported twice. The HID driver wins: it was chosen, and the fallback exists only for
+// a pad it cannot deliver. Called on the main thread by HIDSupport before its send gate opens.
+- (void)releaseHIDFallbackPadsToHIDDriver {
+    if (_hidFallbackPads.count == 0) return;
+    for (GCController *controller in _hidFallbackPads.allObjects) {
+        [_hidFallbackPads removeObject:controller];
+        [_unclaimedScans removeObjectForKey:controller];
+        Controller *limeController = [self limeControllerForGC:controller];
+        if (limeController == nil) continue;
+        const NSInteger player = limeController.playerIndex;
+        Log(LOG_W, @"[controller-fallback] releasing GameController pad vendor=%@ category=%@ (player %ld): the HID driver now delivers it",
+            controller.vendorName ?: @"?", controller.productCategory ?: @"?", (long)player);
+        [self unregisterControllerCallbacks:controller];
+        _controllerNumbers &= ~(1 << player);
+        [self cleanupControllerHaptics:limeController];
+        limeController.gamepad = nil;
+        // The host's pad for player 0 stays: the HID driver's next packet is for the same pad. Another number is freed.
+        if (limeController.controllerAnnounced && player != 0) {
+            PML_INPUT_STREAM_CONTEXT inputCtx = ControllerInputContext(self);
+            if (inputCtx != NULL && LiInputContextIsInitialized(inputCtx)) {
+                [_controllerStreamLock lock];
+                LiSendMultiControllerEventCtx(inputCtx, (unsigned short)player, ds5_pad_active_mask((unsigned)_controllerNumbers), 0, 0, 0, 0, 0, 0, 0);
+                [_controllerStreamLock unlock];
+            }
+        }
+        limeController.controllerAnnounced = NO;
+        limeController.hasSentGamepadState = NO;
+        [_controllers removeObjectForKey:@(player)];
+    }
+    [self updateAutoOnScreenControlMode];
+    [_presenceDelegate gamepadPresenceChanged];
+}
+
 // One warning per pad when GameController lists it and IOHIDManager has delivered nothing at all for it (#139): with the
 // HID driver's state in the same line, one user log separates "Input Monitoring not granted" from "device did not open",
 // "firmware sends another layout" and "values arrive but no parser carries them". Called from the 1 s pad scan.

@@ -54,6 +54,11 @@ typedef void (^HIDFreeMouseAbsoluteSyncHandler)(void);
 /// it must say nothing, because any controller packet creates a virtual pad on the host.
 @property(atomic) NSInteger hidGamepadDeviceCount;
 @property(atomic) BOOL hidGamepadReportSeen;
+/// Called on the main thread right before hidGamepadReportSeen turns YES (the HID driver starts carrying a pad). The stream
+/// view controller uses it to make ControllerSupport release a pad it took through the GameController fallback.
+@property(nonatomic, copy, nullable) void (^hidTakesPadHandler)(void);
+/// Opens the send gate for a real pad's first parsed value or report (runs hidTakesPadHandler first). Main thread only.
+- (void)markHIDGamepadReportSeen;
 /// What IOHIDManager delivered for the gamepad-class devices it matches, counted whether or not a parser knows the
 /// layout: input values and raw input reports since the manager was set up. Zero for a pad GameController lists means
 /// the HID side got nothing from it at all (#139). Main thread only (the callbacks run on the main run loop).
