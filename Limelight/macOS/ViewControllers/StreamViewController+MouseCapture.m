@@ -2071,6 +2071,10 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
             return nil;
         }
 
+        if ([strongSelf handleReleaseMouseCaptureKeyShortcutForEvent:event route:@"local-monitor"]) {
+            return nil;
+        }
+
         if ([strongSelf handleKeyboardTranslationRuleForEvent:event]) {
             return nil;
         }
@@ -2859,6 +2863,27 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
     return YES;
 }
 
+// Release mouse capture set to modifiers plus a key (⌃⌥⇧Z, the official Moonlight key; #131). The modifier-only form is
+// answered on the modifier edge in flagsChanged:. A held key (auto repeat) is swallowed without acting.
+- (BOOL)handleReleaseMouseCaptureKeyShortcutForEvent:(NSEvent *)event route:(NSString *)route {
+    StreamShortcut *releaseShortcut = [self streamShortcutForAction:MLShortcutActionReleaseMouseCapture];
+    if (![self event:event matchesShortcut:releaseShortcut]) {
+        return NO;
+    }
+    if (event.type == NSEventTypeKeyDown && event.isARepeat) {
+        return YES;
+    }
+
+    [self resolveDeferredCommandModifierWithoutRemoteTapWithReason:@"release-mouse-shortcut" event:event];
+    self.pendingOptionUncaptureToken += 1;
+    self.lastOptionUncaptureAtMs = [self nowMs];
+    [self.hidSupport releaseAllModifierKeys];
+    [self suppressConnectionWarningsForSeconds:2.0 reason:@"shortcut-uncapture"];
+    [self uncaptureMouseWithCode:@"MUC109" reason:@"key-release-shortcut"];
+    Log(LOG_I, @"[shortcut] release mouse capture via %@", route);
+    return YES;
+}
+
 - (BOOL)handleKeyboardTranslationRuleForEvent:(NSEvent *)event {
     KeyboardTranslationRule *rule = [self keyboardTranslationRuleMatchingEvent:event];
     if (rule == nil) {
@@ -2962,6 +2987,10 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
     }
 
     if ([self handleOverlayShortcutForEvent:event route:@"key-equivalent"]) {
+        return YES;
+    }
+
+    if ([self handleReleaseMouseCaptureKeyShortcutForEvent:event route:@"key-equivalent"]) {
         return YES;
     }
 

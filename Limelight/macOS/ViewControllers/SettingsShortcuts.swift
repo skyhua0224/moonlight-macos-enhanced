@@ -322,8 +322,16 @@ final class StreamShortcutProfile: NSObject {
     return shortcut.modifierFlags.rawValue
   }
 
-  @objc static func isModifierOnlyAction(_ action: String) -> Bool {
+  /// Releasing the mouse is the one action that may also be modifiers alone (the default, ⌃⌥); every other action
+  /// needs a regular key.
+  @objc static func allowsModifierOnlyShortcut(for action: String) -> Bool {
     action == releaseMouseCaptureAction
+  }
+
+  /// Official Moonlight's key for releasing the mouse, offered as a preset on the release row (#131). The default
+  /// stays ⌃⌥.
+  @objc static func moonlightReleaseMouseCaptureShortcut() -> StreamShortcut {
+    StreamShortcut(keyCode: kVK_ANSI_Z, modifierFlags: [.control, .option, .shift])
   }
 
   @objc static func validationErrorKey(
@@ -334,9 +342,9 @@ final class StreamShortcutProfile: NSObject {
   ) -> String? {
     let modifiers = relevantModifierFlags(candidate.modifierFlags)
 
-    if isModifierOnlyAction(action) {
-      if !candidate.modifierOnly || candidate.hasKeyCode {
-        return "Shortcut modifiers only required"
+    if candidate.modifierOnly {
+      if !allowsModifierOnlyShortcut(for: action) || candidate.hasKeyCode {
+        return "Shortcut must include regular key"
       }
       if modifierCount(modifiers) < 2 {
         return "Shortcut requires two modifiers"

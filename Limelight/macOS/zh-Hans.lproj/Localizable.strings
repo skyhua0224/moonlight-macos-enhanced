@@ -701,6 +701,8 @@
 "Reverb" = "混响";
 "Search terms / host / error code / category" = "搜索关键词 / 主机 / 错误码 / 分类";
 "Shortcut capture note" = "按 Esc 取消。多数动作需要两个修饰键，断开和退出可以只用一个。";
+"Release shortcut capture note" = "可以只用修饰键（录制时按住后全部松开），也可以用修饰键加普通按键，例如 ⌃⌥⇧Z。";
+"Use Moonlight preset: %@" = "使用 Moonlight 官方键位：%@";
 "Show Connection Warnings" = "显示连接质量警告";
 "Show Local Cursor" = "显示本地光标";
 "Sound Mode" = "音效模式";
@@ -2194,7 +2196,6 @@
 "Borderless Windowed" = "无边框全屏";
 "Shortcut requires two modifiers" = "自定义串流快捷键至少要使用两个修饰键。";
 "Shortcut must include regular key" = "这个动作需要“修饰键 + 普通按键”的组合。";
-"Shortcut modifiers only required" = "释放鼠标捕获仅支持纯修饰键快捷键。";
 "Shortcut key unsupported" = "这里暂时只支持字母键和数字键。";
 "Shortcut already in use" = "这个快捷键已经被其他功能占用了。";
 "Shortcut reserved by system" = "这个快捷键被 macOS 或 Moonlight 内建动作保留，不能用于自定义。";

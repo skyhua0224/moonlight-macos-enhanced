@@ -646,6 +646,8 @@
 "Reverb" = "Reverb";
 "Search terms / host / error code / category" = "Search terms / host / error code / category";
 "Shortcut capture note" = "Esc cancels. Most actions need two modifiers; Disconnect and Quit can use one.";
+"Release shortcut capture note" = "Modifier keys alone (release them to record) or modifiers plus a key, such as ⌃⌥⇧Z.";
+"Use Moonlight preset: %@" = "Use Moonlight preset: %@";
 "Show Connection Warnings" = "Show Connection Warnings";
 "Show Local Cursor" = "Show Local Cursor";
 "Sound Mode" = "Sound Mode";
@@ -2129,7 +2131,6 @@
 "Opens up treble sparkle and perceived detail with a lighter low end." = "Opens up treble sparkle and perceived detail with a lighter low end.";
 "Shortcut requires two modifiers" = "Use at least two modifier keys for custom stream shortcuts.";
 "Shortcut must include regular key" = "This action requires modifiers plus a regular key.";
-"Shortcut modifiers only required" = "Release mouse capture only supports modifier-only shortcuts.";
 "Shortcut key unsupported" = "Only letter and number keys are supported here.";
 "Shortcut already in use" = "That shortcut is already assigned elsewhere.";
 "Shortcut reserved by system" = "That shortcut is reserved by macOS or a built-in Moonlight action.";

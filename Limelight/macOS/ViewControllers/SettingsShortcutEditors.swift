@@ -105,6 +105,9 @@ struct ShortcutCaptureSheet: View {
   @SwiftUI.State private var conflictText: String?
   /// A combination a well-known app usually takes: the same press once more keeps it.
   @SwiftUI.State private var pendingConfirm: StreamShortcut?
+  /// Every modifier pressed since the last one went up, for an action that may be modifiers alone: the shortcut is
+  /// taken when they are all released, so a key can still follow (⌃⌥⇧Z).
+  @SwiftUI.State private var heldModifiers: NSEvent.ModifierFlags = []
 
   init(settingsModel: SettingsModel, item: ShortcutReferenceItem) {
     _settingsModel = ObservedObject(wrappedValue: settingsModel)
@@ -129,6 +132,14 @@ struct ShortcutCaptureSheet: View {
         .font(.footnote).settingsLineCheck("SettingsShortcutEditors:125")
         .foregroundColor(.secondary)
 
+      if StreamShortcutProfile.allowsModifierOnlyShortcut(for: item.action) {
+        Text(languageManager.localize("Release shortcut capture note"))
+          .font(.footnote)
+          .foregroundColor(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+          .frame(maxWidth: .infinity, alignment: .leading)
+      }
+
       if let errorKey {
         Text(languageManager.localize(errorKey))
           .font(.footnote).settingsLineCheck("SettingsShortcutEditors:130")
@@ -150,6 +161,18 @@ struct ShortcutCaptureSheet: View {
         }
 
         Spacer()
+
+        if item.action == StreamShortcutProfile.releaseMouseCaptureAction {
+          Button(
+            String(
+              format: languageManager.localize("Use Moonlight preset: %@"),
+              StreamShortcutProfile.displayTokens(
+                for: StreamShortcutProfile.moonlightReleaseMouseCaptureShortcut()
+              ).joined())
+          ) {
+            _ = capture(StreamShortcutProfile.moonlightReleaseMouseCaptureShortcut())
+          }
+        }
 
         if !settingsModel.isDefaultShortcut(for: item.action) {
           Button(languageManager.localize("Restore Default Shortcut")) {
@@ -196,6 +219,7 @@ struct ShortcutCaptureSheet: View {
       return nil
     }
 
+    heldModifiers = []
     let shortcut = StreamShortcut(
       keyCode: Int(event.keyCode),
       modifierFlags: StreamShortcutProfile.relevantModifierFlags(event.modifierFlags))
@@ -203,17 +227,22 @@ struct ShortcutCaptureSheet: View {
   }
 
   private func handleFlagsChanged(_ event: NSEvent) -> NSEvent? {
-    guard StreamShortcutProfile.isModifierOnlyAction(item.action) else {
+    guard StreamShortcutProfile.allowsModifierOnlyShortcut(for: item.action) else {
       return event
     }
 
     let modifiers = StreamShortcutProfile.relevantModifierFlags(event.modifierFlags)
-    guard !modifiers.isEmpty else {
+    if !modifiers.isEmpty {
+      heldModifiers.formUnion(modifiers)
+      return nil
+    }
+    guard !heldModifiers.isEmpty else {
       return event
     }
 
-    let shortcut = StreamShortcut(modifierFlags: modifiers, modifierOnly: true)
-    return capture(shortcut)
+    let recorded = heldModifiers
+    heldModifiers = []
+    return capture(StreamShortcut(modifierFlags: recorded, modifierOnly: true))
   }
 
   private func capture(_ shortcut: StreamShortcut) -> NSEvent? {

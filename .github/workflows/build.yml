@@ -126,6 +126,10 @@ jobs:
         python3 tests/key-repeat/run.py
         python3 tests/key-synthetic-command/run.py
 
+    - name: Release mouse shortcut tests
+      if: matrix.variant == 'arm64'
+      run: sh tests/release-shortcut-key/run.sh
+
     - name: Stream disconnect confirmation policy
       if: matrix.variant == 'arm64'
       run: sh tests/disconnect-confirmation/run.sh
