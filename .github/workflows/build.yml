@@ -134,6 +134,10 @@ jobs:
       if: matrix.variant == 'arm64'
       run: sh tests/release-shortcut-key/run.sh
 
+    - name: Mouse button release order and GCMouse side button tests
+      if: matrix.variant == 'arm64'
+      run: python3 tests/mouse-release-order/run.py
+
     - name: Stream disconnect confirmation policy
       if: matrix.variant == 'arm64'
       run: sh tests/disconnect-confirmation/run.sh
