@@ -112,6 +112,11 @@ jobs:
       if: matrix.variant == 'arm64'
       run: sh tests/wake-on-lan/run.sh
 
+    # The stream-end "Input summary" line must be filed under the Input log category, not Stream (#87).
+    - name: Log category tests
+      if: matrix.variant == 'arm64'
+      run: sh tests/log-category/run.sh
+
     # The discovery switch reader and the quiet rules (NetworkQuiet.swift) the mDNS policy relies on.
     - name: Network quiet tests
       if: matrix.variant == 'arm64'
