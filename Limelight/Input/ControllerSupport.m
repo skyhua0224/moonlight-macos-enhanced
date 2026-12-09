@@ -697,6 +697,8 @@ static const double MOUSE_SPEED_DIVISOR = 2.5;
     // Non-DualSense pads GameController took because the HID driver did not (#139), and how many scans each has waited.
     NSHashTable<GCController *> *_hidFallbackPads;
     NSMapTable<GCController *, NSNumber *> *_unclaimedScans;
+    NSMapTable<GCController *, NSNumber *> *_firstListedAt;
+    NSHashTable<GCController *> *_hidSilenceWarned;
     NSUInteger _lastScanSignature;
     CFAbsoluteTime _lastScanLog;
     NSUInteger _maintenanceTicks;
@@ -3324,10 +3326,33 @@ static NSInteger PadAudioDefault(NSString *key, NSInteger fallback, NSInteger lo
         [_unclaimedScans setObject:@0 forKey:controller];
         return;
     }
-    Log(LOG_W, @"[controller-fallback] taking GameController pad vendor=%@ category=%@: the HID driver delivered no report for it in %u scans (HID reports seen=%d)",
-        controller.vendorName ?: @"?", controller.productCategory ?: @"?", scans, hidSeen ? 1 : 0);
+    Log(LOG_W, @"[controller-fallback] taking GameController pad vendor=%@ category=%@: the HID driver delivered no report for it in %u scans (HID reports seen=%d). %@",
+        controller.vendorName ?: @"?", controller.productCategory ?: @"?", scans, hidSeen ? 1 : 0,
+        self.hidDiagnosticProvider != nil ? self.hidDiagnosticProvider() : @"HID side: not reported");
     [_hidFallbackPads addObject:controller];
     [self attachGCController:controller via:@"hid-fallback"];
+}
+
+// One warning per pad when GameController lists it and IOHIDManager has delivered nothing at all for it (#139): with the
+// HID driver's state in the same line, one user log separates "Input Monitoring not granted" from "device did not open",
+// "firmware sends another layout" and "values arrive but no parser carries them". Called from the 1 s pad scan.
+- (void)warnIfHIDSilentForGCController:(GCController *)controller {
+    if (controller == nil || !_dualSenseOnly || ![ControllerSupport isSupportedGamepad:controller]) return;
+    if (_firstListedAt == nil) _firstListedAt = [NSMapTable weakToStrongObjectsMapTable];
+    if (_hidSilenceWarned == nil) _hidSilenceWarned = [NSHashTable weakObjectsHashTable];
+    const CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    NSNumber *first = [_firstListedAt objectForKey:controller];
+    if (first == nil) {
+        [_firstListedAt setObject:@(now) forKey:controller];
+        return;
+    }
+    const unsigned long inputs = self.hidInputCountProvider != nil ? (unsigned long)self.hidInputCountProvider() : 0ul;
+    if (!ds5_hid_silence_warn_due(_dualSenseOnly, [self isDualSenseGCController:controller],
+                                  [_hidSilenceWarned containsObject:controller], now - first.doubleValue, inputs)) return;
+    [_hidSilenceWarned addObject:controller];
+    Log(LOG_W, @"[hid-silent] GameController lists a pad (vendor=%@ category=%@) but IOHIDManager delivered no input for it in %.0f s. %@",
+        controller.vendorName ?: @"?", controller.productCategory ?: @"?", now - first.doubleValue,
+        self.hidDiagnosticProvider != nil ? self.hidDiagnosticProvider() : @"HID side: not reported");
 }
 
 - (BOOL)hasPlayer:(unsigned short)player {
@@ -3365,6 +3390,7 @@ static NSInteger PadAudioDefault(NSString *key, NSInteger fallback, NSInteger lo
     for (GCController *controller in [GCController controllers]) {
         listed++;
         signature = signature * 31u + (NSUInteger)controller.hash;
+        [self warnIfHIDSilentForGCController:controller];
         if (![self acceptsGCController:controller]) {
             [self considerHIDFallbackForGCController:controller];
             continue;

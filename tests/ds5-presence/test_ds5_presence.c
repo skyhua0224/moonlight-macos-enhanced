@@ -51,6 +51,14 @@ int main(void) {
     CHECK(ds5_gc_pad_route_for(true, false, false, DS5_GC_FALLBACK_SCANS - 1) == DS5_GC_PAD_WAIT);
     CHECK(ds5_gc_pad_route_for(true, false, false, DS5_GC_FALLBACK_SCANS) == DS5_GC_PAD_TAKE);
 
+    // #139 diagnostics: warn once about a pad GameController lists while IOHIDManager delivered nothing for it.
+    CHECK(ds5_hid_silence_warn_due(true, false, false, DS5_HID_SILENCE_WARN_SECONDS, 0));
+    CHECK(!ds5_hid_silence_warn_due(true, false, false, DS5_HID_SILENCE_WARN_SECONDS - 0.5, 0));  // not yet
+    CHECK(!ds5_hid_silence_warn_due(true, false, true, 600.0, 0));                                // only once
+    CHECK(!ds5_hid_silence_warn_due(true, false, false, 600.0, 1));                               // HID delivered something
+    CHECK(!ds5_hid_silence_warn_due(true, true, false, 600.0, 0));                                // DualSense: GameController's pad
+    CHECK(!ds5_hid_silence_warn_due(false, false, false, 600.0, 0));                              // system driver: HID unused
+
     // A callback finds its controller by identity. GameController's player number is rewritten for the LED
     // pattern (down to -1) and reset by a reconnect; the old lookup by that number found nothing, and the
     // update for "nothing" announced player 0 again on every callback.

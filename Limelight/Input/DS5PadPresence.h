@@ -71,3 +71,14 @@ static inline ds5_gc_pad_route ds5_gc_pad_route_for(bool dualSenseOnly, bool isD
 static inline const char *ds5_gc_pad_route_name(ds5_gc_pad_route route) {
   return route == DS5_GC_PAD_TAKE ? "take" : route == DS5_GC_PAD_WAIT ? "wait" : "leave-to-hid";
 }
+
+// Issue #139 diagnostics. Whether the HID driver took a pad cannot be told from outside, so a pad GameController
+// lists that IOHIDManager never produced a single input for in this long gets one warning with the HID side's state.
+// A pad GameController owns (DualSense) or any pad with the system driver is never the HID driver's business.
+#define DS5_HID_SILENCE_WARN_SECONDS 10.0
+
+static inline bool ds5_hid_silence_warn_due(bool dualSenseOnly, bool isDualSense, bool alreadyWarned,
+                                            double listedSeconds, unsigned long hidInputs) {
+  if (!dualSenseOnly || isDualSense || alreadyWarned) return false;
+  return hidInputs == 0 && listedSeconds >= DS5_HID_SILENCE_WARN_SECONDS;
+}

@@ -54,6 +54,16 @@ typedef void (^HIDFreeMouseAbsoluteSyncHandler)(void);
 /// it must say nothing, because any controller packet creates a virtual pad on the host.
 @property(atomic) NSInteger hidGamepadDeviceCount;
 @property(atomic) BOOL hidGamepadReportSeen;
+/// What IOHIDManager delivered for the gamepad-class devices it matches, counted whether or not a parser knows the
+/// layout: input values and raw input reports since the manager was set up. Zero for a pad GameController lists means
+/// the HID side got nothing from it at all (#139). Main thread only (the callbacks run on the main run loop).
+@property(atomic) NSUInteger hidInputValueCount;
+@property(atomic) NSUInteger hidInputReportCount;
+/// IOHIDManagerOpen's result code, set by setupHidManager (0 is kIOReturnSuccess).
+@property(atomic) int hidManagerOpenResult;
+/// One line for the log: Input Monitoring state (IOHIDCheckAccess), the manager open result, the matched device count and
+/// the delivery counters. Safe from any thread.
+- (NSString *)hidDiagnosticSummary;
 @property(nonatomic, copy) uint64_t (^controllerShortcutHandler)(unsigned short, uint32_t);
 - (void)refreshControllerShortcutOutput;
 - (void)toggleControllerMouseMode;

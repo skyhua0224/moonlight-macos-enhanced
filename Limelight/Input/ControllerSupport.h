@@ -82,6 +82,10 @@
 // Asked from the 1 s pad scan: has the HID driver parsed a report from a real pad? When it has, a pad that is not a
 // DualSense stays with it; when it has not, the pad is taken by GameController after a few scans (#139).
 @property(nonatomic, copy, nullable) BOOL (^hidReportSeenProvider)(void);
+// What IOHIDManager delivered since the stream started (input values + raw reports, parsed or not), and a one-line
+// description of the HID side for the log. A listed pad with zero deliveries for a while is warned about once (#139).
+@property(nonatomic, copy, nullable) NSUInteger (^hidInputCountProvider)(void);
+@property(nonatomic, copy, nullable) NSString * (^hidDiagnosticProvider)(void);
 // Whether a pad is assigned to this player number.
 - (BOOL)hasPlayer:(unsigned short)player;
 - (void)setGamepadMouseModeLongPressMenuEnabled:(BOOL)enabled;

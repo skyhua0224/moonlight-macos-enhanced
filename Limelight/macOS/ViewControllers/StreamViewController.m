@@ -1887,6 +1887,11 @@ highFreqMotor:(unsigned short)highFreqMotor {
     self.hidSupport = [[HIDSupport alloc] init:self.app.host];
     __weak StreamViewController *hidReportOwner = self;
     self.controllerSupport.hidReportSeenProvider = ^BOOL{ return hidReportOwner.hidSupport.hidGamepadReportSeen; };
+    self.controllerSupport.hidInputCountProvider = ^NSUInteger{
+        HIDSupport *hid = hidReportOwner.hidSupport;
+        return hid.hidInputValueCount + hid.hidInputReportCount;
+    };
+    self.controllerSupport.hidDiagnosticProvider = ^NSString *{ return [hidReportOwner.hidSupport hidDiagnosticSummary] ?: @"HID side: not running"; };
     [self configurePrecisionTouchpadInput];
     [self configureDirectTouchInputWithVideoWidth:streamConfig.width height:streamConfig.height stretch:streamConfig.stretchToFill];
     [self refreshTextInputConfiguration];

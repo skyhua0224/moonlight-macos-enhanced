@@ -155,6 +155,7 @@ jobs:
       run: |
         sh tests/ds5-presence/run.sh
         python3 tests/gc-pad-route/run.py
+        python3 tests/hid-diagnostics/run.py
 
     - name: Stream disconnect confirmation policy
       if: matrix.variant == 'arm64'

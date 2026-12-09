@@ -10,6 +10,7 @@
 #import "KeyboardRouting.h"
 
 #import <IOKit/hid/IOHIDElement.h>
+#import <IOKit/hidsystem/IOHIDLib.h>
 #import <IOKit/hidsystem/IOLLEvent.h>
 #include "ControllerShortcutAdapter.h"
 
@@ -1907,6 +1908,146 @@ static unsigned short HIDPositionalKeyCode(unsigned short macKeyCode) {
     }
 }
 
+// ---- HID delivery diagnostics (#139) -------------------------------------------------------------------------
+// A pad GameController lists while IOHIDManager says nothing about it needs a log that tells the causes apart: Input
+// Monitoring not granted, the manager or device failing to open, a firmware whose HID layout differs, or values that
+// arrive but no parser sets the send gate. Everything below only logs; none of it changes what is sent.
+
+static const char *HIDAccessName(IOHIDAccessType access) {
+    switch (access) {
+        case kIOHIDAccessTypeGranted: return "granted";
+        case kIOHIDAccessTypeDenied: return "denied";
+        default: return "unknown";
+    }
+}
+
+static long HIDDeviceNumberProperty(IOHIDDeviceRef device, CFStringRef key) {
+    CFTypeRef value = IOHIDDeviceGetProperty(device, key);
+    long number = -1;
+    if (value != NULL && CFGetTypeID(value) == CFNumberGetTypeID()) CFNumberGetValue((CFNumberRef)value, kCFNumberLongType, &number);
+    return number;
+}
+
+// "0x045e", or "?" when the device has no such property (a built-in or virtual device).
+static NSString *HIDDeviceHexProperty(IOHIDDeviceRef device, CFStringRef key) {
+    const long number = HIDDeviceNumberProperty(device, key);
+    return number < 0 ? @"?" : [NSString stringWithFormat:@"0x%04lx", number];
+}
+
+static NSString *HIDDeviceStringProperty(IOHIDDeviceRef device, CFStringRef key) {
+    CFTypeRef value = IOHIDDeviceGetProperty(device, key);
+    return (value != NULL && CFGetTypeID(value) == CFStringGetTypeID()) ? (__bridge NSString *)value : @"?";
+}
+
+static NSString *HIDHexString(const uint8_t *bytes, CFIndex length, CFIndex limit) {
+    NSMutableString *hex = [NSMutableString stringWithCapacity:(NSUInteger)MIN(length, limit) * 2];
+    for (CFIndex i = 0; i < length && i < limit; i++) [hex appendFormat:@"%02x", bytes[i]];
+    if (length > limit) [hex appendString:@"..."];
+    return hex;
+}
+
+// The input usages the device declares: the Button page as a list ("1,2,4,5,7,8,11"), every other page as page:usage.
+// The button numbering tells a controller whose face buttons are usages 1-4 from one whose are 1,2,4,5.
+static NSString *HIDInputUsageSummary(IOHIDDeviceRef device) {
+    CFArrayRef elements = IOHIDDeviceCopyMatchingElements(device, NULL, kIOHIDOptionsTypeNone);
+    if (elements == NULL) return @"buttons=[] other=[]";
+    NSMutableIndexSet *buttons = [NSMutableIndexSet indexSet];
+    NSMutableArray<NSString *> *others = [NSMutableArray array];
+    for (id object in (__bridge NSArray *)elements) {
+        IOHIDElementRef element = (__bridge IOHIDElementRef)object;
+        const IOHIDElementType type = IOHIDElementGetType(element);
+        if (type != kIOHIDElementTypeInput_Button && type != kIOHIDElementTypeInput_Misc && type != kIOHIDElementTypeInput_Axis) continue;
+        const uint32_t page = IOHIDElementGetUsagePage(element);
+        const uint32_t usage = IOHIDElementGetUsage(element);
+        if (page == kHIDPage_Button) {
+            [buttons addIndex:usage];
+        } else {
+            NSString *entry = [NSString stringWithFormat:@"%x:%x", page, usage];
+            if (![others containsObject:entry]) [others addObject:entry];
+        }
+    }
+    CFRelease(elements);
+    NSMutableArray<NSString *> *buttonList = [NSMutableArray array];
+    [buttons enumerateIndexesUsingBlock:^(NSUInteger usage, BOOL *stop) {
+        if (buttonList.count < 40) [buttonList addObject:[NSString stringWithFormat:@"%lu", (unsigned long)usage]];
+    }];
+    // A keyboard or media device declares hundreds of array usages; a pad has a few dozen at most.
+    const NSUInteger otherTotal = others.count;
+    if (otherTotal > 32) [others removeObjectsInRange:NSMakeRange(32, otherTotal - 32)];
+    return [NSString stringWithFormat:@"buttons=[%@] other=[%@%@]", [buttonList componentsJoinedByString:@","], [others componentsJoinedByString:@","],
+            otherTotal > 32 ? [NSString stringWithFormat:@",+%lu", (unsigned long)(otherTotal - 32)] : @""];
+}
+
+static const char *HIDParserName(IOHIDDeviceRef device) {
+    if (isXbox(device)) return "xbox-values";
+    if (isKingKong(device)) return "kingkong-values";
+    if (isPS4(device)) return "ps4-reports";
+    if (isPlayStation(device)) return "ds5-reports";
+    if (isNintendo(device)) return "switch-reports";
+    return "none";
+}
+
+// Every device the manager matches, once: identity, transport, the declared input usages, the raw descriptor, and what
+// opening the device returns (the manager opens matched devices itself; opening again is a no-op that repeats its result).
+static void HIDLogMatchedDevice(IOHIDDeviceRef device) {
+    const IOReturn openResult = IOHIDDeviceOpen(device, kIOHIDOptionsTypeNone);
+    NSString *descriptorHex = @"unavailable";
+    long descriptorLength = -1;
+    CFTypeRef descriptor = IOHIDDeviceGetProperty(device, CFSTR(kIOHIDReportDescriptorKey));
+    if (descriptor != NULL && CFGetTypeID(descriptor) == CFDataGetTypeID()) {
+        descriptorLength = (long)CFDataGetLength((CFDataRef)descriptor);
+        descriptorHex = HIDHexString(CFDataGetBytePtr((CFDataRef)descriptor), CFDataGetLength((CFDataRef)descriptor), 640);
+    }
+    NSString *vendor = HIDDeviceHexProperty(device, CFSTR(kIOHIDVendorIDKey));
+    NSString *product = HIDDeviceHexProperty(device, CFSTR(kIOHIDProductIDKey));
+    Log(openResult == kIOReturnSuccess ? LOG_I : LOG_W,
+        @"[hid-diag] matched vid=%@ pid=%@ version=%@ transport=%@ product=\"%@\" primary=%lx:%lx parser=%s deviceOpen=0x%x descriptor=%ld bytes, %@",
+        vendor, product, HIDDeviceHexProperty(device, CFSTR(kIOHIDVersionNumberKey)), HIDDeviceStringProperty(device, CFSTR(kIOHIDTransportKey)),
+        HIDDeviceStringProperty(device, CFSTR(kIOHIDProductKey)), HIDDeviceNumberProperty(device, CFSTR(kIOHIDPrimaryUsagePageKey)),
+        HIDDeviceNumberProperty(device, CFSTR(kIOHIDPrimaryUsageKey)), HIDParserName(device), (unsigned)openResult, descriptorLength,
+        HIDInputUsageSummary(device));
+    Log(LOG_I, @"[hid-diag] descriptor vid=%@ pid=%@: %@", vendor, product, descriptorHex);
+}
+
+// The first value of each (device, page, usage), up to a fixed budget: which usages a pad really sends. Main thread only.
+static void HIDLogFirstValue(IOHIDDeviceRef device, uint32_t page, uint32_t usage, CFIndex value) {
+    enum { kBudget = 96 };
+    static uintptr_t sDevice[kBudget];
+    static uint64_t sKey[kBudget];
+    static int sCount = 0;
+    const uint64_t key = ((uint64_t)page << 32) | usage;
+    for (int i = 0; i < sCount; i++) {
+        if (sDevice[i] == (uintptr_t)device && sKey[i] == key) return;
+    }
+    if (sCount >= kBudget) {
+        if (sCount == kBudget) {
+            sCount++;
+            Log(LOG_I, @"[hid-diag] first-value log budget used up");
+        }
+        return;
+    }
+    sDevice[sCount] = (uintptr_t)device;
+    sKey[sCount] = key;
+    sCount++;
+    Log(LOG_I, @"[hid-diag] first value vid=%@ pid=%@ page=0x%x usage=0x%x value=%ld",
+        HIDDeviceHexProperty(device, CFSTR(kIOHIDVendorIDKey)), HIDDeviceHexProperty(device, CFSTR(kIOHIDProductIDKey)),
+        page, usage, (long)value);
+}
+
+// The first raw input report of each device: report id, length and the leading bytes. Main thread only.
+static void HIDLogFirstReport(IOHIDDeviceRef device, uint32_t reportID, const uint8_t *report, CFIndex length) {
+    static uintptr_t sDevice[16];
+    static int sCount = 0;
+    for (int i = 0; i < sCount; i++) {
+        if (sDevice[i] == (uintptr_t)device) return;
+    }
+    if (sCount >= 16) return;
+    sDevice[sCount++] = (uintptr_t)device;
+    Log(LOG_I, @"[hid-diag] first report vid=%@ pid=%@ id=0x%x length=%ld bytes=%@",
+        HIDDeviceHexProperty(device, CFSTR(kIOHIDVendorIDKey)), HIDDeviceHexProperty(device, CFSTR(kIOHIDProductIDKey)),
+        reportID, (long)length, HIDHexString(report, length, 32));
+}
+
 void myHIDCallback(void* context, IOReturn result, void* sender, IOHIDValueRef value) {
     IOHIDElementRef elem = IOHIDValueGetElement(value);
     uint32_t usagePage = IOHIDElementGetUsagePage(elem);
@@ -1916,7 +2057,12 @@ void myHIDCallback(void* context, IOReturn result, void* sender, IOHIDValueRef v
     HIDSupport *self = (__bridge HIDSupport *)context;
     
     IOHIDDeviceRef device = (IOHIDDeviceRef)sender;
+    self.hidInputValueCount += 1;
+    HIDLogFirstValue(device, usagePage, usage, intValue);
     
+    // Note (#139): neither the Xbox nor the KingKong branch below ever sets hidGamepadReportSeen, and sendControllerEvent
+    // sends nothing until it is set. A pad parsed here is therefore never carried by the HID driver; GameController takes
+    // it through the fallback in ControllerSupport (considerHIDFallbackForGCController:).
     if (isXbox(device)) {
         switch (usagePage) {
             case kHIDPage_GenericDesktop:
@@ -2166,6 +2312,8 @@ void myHIDReportCallback (
     HIDSupport *self = (__bridge HIDSupport *)context;
     
     IOHIDDeviceRef device = (IOHIDDeviceRef)sender;
+    self.hidInputReportCount += 1;
+    HIDLogFirstReport(device, reportID, report, reportLength);
     if (!isPlayStation(device) && !isNintendo(device)) {
         return;
     };
@@ -2376,6 +2524,7 @@ void myHIDDeviceMatchingCallback(void * _Nullable        context,
     HIDSupport *self = (__bridge HIDSupport *)context;
 
     @synchronized(self) { self.hidGamepadDeviceCount += 1; }
+    HIDLogMatchedDevice(device);
     [self rumbleSync];
 }
 
@@ -2385,6 +2534,8 @@ void myHIDDeviceRemovalCallback(void * _Nullable        context,
                                 IOHIDDeviceRef          device) {
     HIDSupport *self = (__bridge HIDSupport *)context;
 
+    Log(LOG_I, @"[hid-diag] removed vid=%@ pid=%@", HIDDeviceHexProperty(device, CFSTR(kIOHIDVendorIDKey)),
+        HIDDeviceHexProperty(device, CFSTR(kIOHIDProductIDKey)));
     BOOL lastPadGone = NO;
     @synchronized(self) {
         if (self.hidGamepadDeviceCount > 0) self.hidGamepadDeviceCount -= 1;
@@ -2578,9 +2729,22 @@ void myHIDDeviceRemovalCallback(void * _Nullable        context,
     }
 }
 
+- (NSString *)hidDiagnosticSummary {
+    return [NSString stringWithFormat:@"HID side: Input Monitoring (ListenEvent)=%s, IOHIDManagerOpen=0x%x, matched devices=%ld, input values=%lu, input reports=%lu, parsed report seen=%d",
+            HIDAccessName(IOHIDCheckAccess(kIOHIDRequestTypeListenEvent)), (unsigned)self.hidManagerOpenResult,
+            (long)self.hidGamepadDeviceCount, (unsigned long)self.hidInputValueCount, (unsigned long)self.hidInputReportCount,
+            self.hidGamepadReportSeen ? 1 : 0];
+}
+
 - (void)setupHidManager {
+    // Asked before the open: the open itself requests access on the process's behalf when it was never decided (IOHIDLib.h).
+    const IOHIDAccessType listenAccess = IOHIDCheckAccess(kIOHIDRequestTypeListenEvent);
     self.hidManager = IOHIDManagerCreate(kCFAllocatorDefault, kIOHIDOptionsTypeNone);
-    IOHIDManagerOpen(self.hidManager, kIOHIDOptionsTypeNone);
+    const IOReturn openResult = IOHIDManagerOpen(self.hidManager, kIOHIDOptionsTypeNone);
+    self.hidManagerOpenResult = (int)openResult;
+    Log(openResult == kIOReturnSuccess ? LOG_I : LOG_W,
+        @"[hid-diag] IOHIDManagerOpen=0x%x, Input Monitoring (ListenEvent) before open=%s, after open=%s",
+        (unsigned)openResult, HIDAccessName(listenAccess), HIDAccessName(IOHIDCheckAccess(kIOHIDRequestTypeListenEvent)));
     
     NSArray *matches = @[
                          @{@kIOHIDDeviceUsagePageKey: @(kHIDPage_GenericDesktop), @kIOHIDDeviceUsageKey: @(kHIDUsage_GD_Joystick)},
