@@ -350,6 +350,8 @@ static const NSTimeInterval MLStatsOverlayRefreshIntervalSec = 0.5;
 @property (nonatomic) uint64_t streamHealthConnectionStartedMs;
 @property (nonatomic) NSInteger streamHealthMitigationStep;
 @property (nonatomic) BOOL waitingForFirstRenderedFrame;
+// The "Starting" cover was put up for this window already (viewDidAppear can run again after a minimize or hide).
+@property (nonatomic) BOOL startupStatusShown;
 @property (nonatomic) BOOL startupSummaryLogged;
 @property (nonatomic) int lastConnectionStatus;
 @property (nonatomic) NSUInteger connectionPoorStatusBurstCount;
