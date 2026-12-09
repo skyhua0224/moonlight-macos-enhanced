@@ -234,6 +234,41 @@ extension SettingsModel {
     return resolvedRules
   }
 
+  /// This profile's own list, else the Default Profile's, else none.
+  static func loadSystemShortcutPassThrough(for hostId: String) -> [StreamShortcut] {
+    let userDefaults = UserDefaults.standard
+    func stored(_ id: String) -> [StreamShortcut]? {
+      guard let data = userDefaults.data(forKey: systemShortcutPassThroughStorageKey(for: id)) else {
+        return nil
+      }
+      return try? PropertyListDecoder().decode([StreamShortcut].self, from: data)
+    }
+    if let own = stored(hostId) {
+      return StreamShortcutProfile.normalizedPassThrough(own)
+    }
+    if hostId != globalHostId, let global = stored(globalHostId) {
+      return StreamShortcutProfile.normalizedPassThrough(global)
+    }
+    return []
+  }
+
+  private func persistSystemShortcutPassThrough(for hostId: String) {
+    let normalized = StreamShortcutProfile.normalizedPassThrough(systemShortcutPassThrough)
+    if let data = try? PropertyListEncoder().encode(normalized) {
+      UserDefaults.standard.set(data, forKey: Self.systemShortcutPassThroughStorageKey(for: hostId))
+    }
+  }
+
+  func addSystemShortcutPassThrough(_ shortcut: StreamShortcut) {
+    guard StreamShortcutProfile.passThroughErrorKey(for: shortcut, existing: systemShortcutPassThrough) == nil
+    else { return }
+    systemShortcutPassThrough.append(StreamShortcut(keyCode: shortcut.keyCode, modifierFlags: shortcut.modifierFlags))
+  }
+
+  func removeSystemShortcutPassThrough(_ shortcut: StreamShortcut) {
+    systemShortcutPassThrough.removeAll { $0.isEqual(shortcut) }
+  }
+
   private func persistKeyboardTranslationRules(for hostId: String) {
     let normalized = KeyboardTranslationProfile.normalizedRules(keyboardTranslationRules)
     if let data = try? PropertyListEncoder().encode(normalized) {
@@ -338,6 +373,7 @@ extension SettingsModel {
     selectedKeyboardCompatibilityMode = Self.defaultKeyboardCompatibilityMode
     selectedKeyMappingMode = Self.defaultKeyMappingMode
     keyboardTranslationRules = KeyboardTranslationProfile.defaultRules()
+    systemShortcutPassThrough = []
     volumeLevel = Self.defaultVolumeLevel
 
     selectedMultiControllerMode = Self.defaultMultiControllerMode
@@ -542,6 +578,7 @@ extension SettingsModel {
         persistedRawValue: settings.keyboardCompatibilityMode
       ).displayKey
       keyboardTranslationRules = Self.loadKeyboardTranslationRules(for: hostId)
+      systemShortcutPassThrough = Self.loadSystemShortcutPassThrough(for: hostId)
       volumeLevel = settings.volumeLevel ?? SettingsModel.defaultVolumeLevel
 
       selectedMultiControllerMode = Self.getString(
@@ -1046,6 +1083,7 @@ extension SettingsModel {
       seenStoreGeneration = Settings.storeGeneration
     }
     persistKeyboardTranslationRules(for: hostId)
+    persistSystemShortcutPassThrough(for: hostId)
   }
 
   func shortcut(for action: String) -> StreamShortcut {

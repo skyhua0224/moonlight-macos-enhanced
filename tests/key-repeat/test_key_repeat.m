@@ -129,6 +129,9 @@ static NSInteger compatibilityMode;
 - (BOOL)handleOverlayShortcutForEvent:(NSEvent *)event route:(NSString *)route {
   return NO;
 }
+- (BOOL)handleReleaseMouseCaptureKeyShortcutForEvent:(NSEvent *)event route:(NSString *)route {
+  return NO;
+}
 - (void)toggleMouseMode {
 }
 - (void)toggleFullscreenControlBallVisibility {

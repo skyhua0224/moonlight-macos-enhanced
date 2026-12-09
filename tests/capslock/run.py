@@ -80,8 +80,10 @@ static void LiSendKeyboardEventCtx(PML_INPUT_STREAM_CONTEXT input, short key, ch
 @property NSDictionary *mappings;
 - (void)sendDirectCapsLockDown:(BOOL)down modifierEvent:(NSEvent *)event;
 - (void)syncKeyboardModifierStateForEvent:(NSEvent *)event;
+- (void)noteKeyboardCommandEdgeForEvent:(NSEvent *)event;
 @end
 @implementation FakeHID
+- (void)noteKeyboardCommandEdgeForEvent:(NSEvent *)event {}
 - (NSUInteger)desiredRemoteKeyboardModifierMaskForEvent:(NSEvent *)event {
     HIDKeyboardPhysicalModifierMask held = HIDEffectivePhysicalModifierMaskForEvent(0, event);
     return MLDesiredRemoteModifierMask(held, (MLModifierPolicy){0});

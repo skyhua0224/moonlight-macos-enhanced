@@ -105,6 +105,9 @@ struct ShortcutCaptureSheet: View {
   @SwiftUI.State private var conflictText: String?
   /// A combination a well-known app usually takes: the same press once more keeps it.
   @SwiftUI.State private var pendingConfirm: StreamShortcut?
+  /// Every modifier pressed since the last one went up, for an action that may be modifiers alone: the shortcut is
+  /// taken when they are all released, so a key can still follow (⌃⌥⇧Z).
+  @SwiftUI.State private var heldModifiers: NSEvent.ModifierFlags = []
 
   init(settingsModel: SettingsModel, item: ShortcutReferenceItem) {
     _settingsModel = ObservedObject(wrappedValue: settingsModel)
@@ -129,6 +132,14 @@ struct ShortcutCaptureSheet: View {
         .font(.footnote).settingsLineCheck("SettingsShortcutEditors:125")
         .foregroundColor(.secondary)
 
+      if StreamShortcutProfile.allowsModifierOnlyShortcut(for: item.action) {
+        Text(languageManager.localize("Release shortcut capture note"))
+          .font(.footnote)
+          .foregroundColor(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+          .frame(maxWidth: .infinity, alignment: .leading)
+      }
+
       if let errorKey {
         Text(languageManager.localize(errorKey))
           .font(.footnote).settingsLineCheck("SettingsShortcutEditors:130")
@@ -150,6 +161,18 @@ struct ShortcutCaptureSheet: View {
         }
 
         Spacer()
+
+        if item.action == StreamShortcutProfile.releaseMouseCaptureAction {
+          Button(
+            String(
+              format: languageManager.localize("Use Moonlight preset: %@"),
+              StreamShortcutProfile.displayTokens(
+                for: StreamShortcutProfile.moonlightReleaseMouseCaptureShortcut()
+              ).joined())
+          ) {
+            _ = capture(StreamShortcutProfile.moonlightReleaseMouseCaptureShortcut())
+          }
+        }
 
         if !settingsModel.isDefaultShortcut(for: item.action) {
           Button(languageManager.localize("Restore Default Shortcut")) {
@@ -196,6 +219,7 @@ struct ShortcutCaptureSheet: View {
       return nil
     }
 
+    heldModifiers = []
     let shortcut = StreamShortcut(
       keyCode: Int(event.keyCode),
       modifierFlags: StreamShortcutProfile.relevantModifierFlags(event.modifierFlags))
@@ -203,17 +227,22 @@ struct ShortcutCaptureSheet: View {
   }
 
   private func handleFlagsChanged(_ event: NSEvent) -> NSEvent? {
-    guard StreamShortcutProfile.isModifierOnlyAction(item.action) else {
+    guard StreamShortcutProfile.allowsModifierOnlyShortcut(for: item.action) else {
       return event
     }
 
     let modifiers = StreamShortcutProfile.relevantModifierFlags(event.modifierFlags)
-    guard !modifiers.isEmpty else {
+    if !modifiers.isEmpty {
+      heldModifiers.formUnion(modifiers)
+      return nil
+    }
+    guard !heldModifiers.isEmpty else {
       return event
     }
 
-    let shortcut = StreamShortcut(modifierFlags: modifiers, modifierOnly: true)
-    return capture(shortcut)
+    let recorded = heldModifiers
+    heldModifiers = []
+    return capture(StreamShortcut(modifierFlags: recorded, modifierOnly: true))
   }
 
   private func capture(_ shortcut: StreamShortcut) -> NSEvent? {
@@ -251,6 +280,143 @@ struct ShortcutCaptureSheet: View {
     }
 
     settingsModel.setShortcut(shortcut, for: item.action)
+    dismiss()
+    return nil
+  }
+}
+
+/// The custom pass-through keys of Capture System Shortcuts (#145): combinations another app's global hotkey would take
+/// (Option+Space for a launcher), sent to the stream while it has the keyboard.
+struct SystemShortcutPassThroughView: View {
+  @ObservedObject var settingsModel: SettingsModel
+  @ObservedObject var languageManager = LanguageManager.shared
+  @SwiftUI.State private var adding = false
+
+  init(settingsModel: SettingsModel) {
+    _settingsModel = ObservedObject(wrappedValue: settingsModel)
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      HStack {
+        Text(languageManager.localize("System Shortcut Pass-Through"))
+          .font(.subheadline.weight(.medium))
+        Spacer()
+        Button(languageManager.localize("Add Key")) { adding = true }
+          .disabled(settingsModel.systemShortcutPassThrough.count >= StreamShortcutProfile.passThroughLimit)
+      }
+
+      Text(languageManager.localize("System Shortcut Pass-Through detail"))
+        .font(.footnote)
+        .foregroundColor(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+
+      if !settingsModel.captureSystemShortcuts {
+        Text(languageManager.localize("System Shortcut Pass-Through needs capture"))
+          .font(.footnote)
+          .foregroundColor(.orange)
+          .fixedSize(horizontal: false, vertical: true)
+          .frame(maxWidth: .infinity, alignment: .leading)
+      }
+
+      if settingsModel.systemShortcutPassThrough.isEmpty {
+        Text(languageManager.localize("No pass-through keys"))
+          .font(.callout)
+          .foregroundColor(.secondary)
+      } else {
+        LazyVGrid(
+          columns: [GridItem(.adaptive(minimum: 200), spacing: 12, alignment: .top)],
+          alignment: .leading,
+          spacing: 12
+        ) {
+          ForEach(settingsModel.systemShortcutPassThrough, id: \.self) { shortcut in
+            HStack {
+              ShortcutTokenRowView(tokens: StreamShortcutProfile.displayTokens(for: shortcut))
+              Spacer()
+              Button(languageManager.localize("Delete Rule"), role: .destructive) {
+                settingsModel.removeSystemShortcutPassThrough(shortcut)
+              }
+              .controllerButtonStyle(.link)
+            }
+            .padding(12)
+            .background(
+              RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color(NSColor.controlBackgroundColor))
+            )
+            .overlay(
+              RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Color.secondary.opacity(0.12), lineWidth: 1)
+            )
+          }
+        }
+      }
+    }
+    .padding(.top, 2)
+    .sheet(isPresented: $adding) {
+      SystemShortcutPassThroughCaptureSheet(settingsModel: settingsModel)
+    }
+  }
+}
+
+private struct SystemShortcutPassThroughCaptureSheet: View {
+  @Environment(\.dismiss) private var dismiss
+  @ObservedObject var settingsModel: SettingsModel
+  @ObservedObject var languageManager = LanguageManager.shared
+  @SwiftUI.State private var eventMonitor: Any?
+  @SwiftUI.State private var errorKey: String?
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 16) {
+      Text(languageManager.localize("Add Key"))
+        .font(.title3.weight(.semibold))
+      Text(languageManager.localize("Press shortcut to record"))
+        .font(.callout)
+        .foregroundColor(.secondary)
+      Text(languageManager.localize("Pass-through capture note"))
+        .font(.footnote)
+        .foregroundColor(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+      if let errorKey {
+        Text(languageManager.localize(errorKey))
+          .font(.footnote)
+          .foregroundColor(.red)
+          .frame(maxWidth: .infinity, alignment: .leading)
+      }
+      HStack {
+        Button(languageManager.localize("Cancel")) { dismiss() }
+        Spacer()
+      }
+    }
+    .padding(20)
+    .frame(width: 420)
+    .onAppear {
+      guard eventMonitor == nil else { return }
+      eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { event in
+        handle(event)
+      }
+    }
+    .onDisappear {
+      if let eventMonitor { NSEvent.removeMonitor(eventMonitor) }
+      eventMonitor = nil
+    }
+  }
+
+  private func handle(_ event: NSEvent) -> NSEvent? {
+    if event.keyCode == UInt16(kVK_Escape) {
+      dismiss()
+      return nil
+    }
+    let shortcut = StreamShortcut(
+      keyCode: Int(event.keyCode),
+      modifierFlags: StreamShortcutProfile.relevantModifierFlags(event.modifierFlags))
+    if let key = StreamShortcutProfile.passThroughErrorKey(
+      for: shortcut, existing: settingsModel.systemShortcutPassThrough)
+    {
+      errorKey = key
+      return nil
+    }
+    settingsModel.addSystemShortcutPassThrough(shortcut)
     dismiss()
     return nil
   }

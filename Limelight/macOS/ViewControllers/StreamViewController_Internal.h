@@ -350,6 +350,8 @@ static const NSTimeInterval MLStatsOverlayRefreshIntervalSec = 0.5;
 @property (nonatomic) uint64_t streamHealthConnectionStartedMs;
 @property (nonatomic) NSInteger streamHealthMitigationStep;
 @property (nonatomic) BOOL waitingForFirstRenderedFrame;
+// The "Starting" cover was put up for this window already (viewDidAppear can run again after a minimize or hide).
+@property (nonatomic) BOOL startupStatusShown;
 @property (nonatomic) BOOL startupSummaryLogged;
 @property (nonatomic) int lastConnectionStatus;
 @property (nonatomic) NSUInteger connectionPoorStatusBurstCount;
@@ -634,6 +636,7 @@ static const NSTimeInterval MLStatsOverlayRefreshIntervalSec = 0.5;
 - (BOOL)performKeyboardTranslationLocalAction:(NSString *)action;
 - (BOOL)handleKeyboardTranslationRuleForEvent:(NSEvent *)event;
 - (BOOL)handleOverlayShortcutForEvent:(NSEvent *)event route:(NSString *)route;
+- (BOOL)handleReleaseMouseCaptureKeyShortcutForEvent:(NSEvent *)event route:(NSString *)route;
 - (BOOL)shouldDeferCommandModifierForShortcutHandlingWithEvent:(NSEvent *)event;
 - (void)resolveDeferredCommandModifierWithoutRemoteTapWithReason:(NSString *)reason event:(NSEvent *)event;
 @end

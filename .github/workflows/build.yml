@@ -106,6 +106,17 @@ jobs:
       if: matrix.variant == 'arm64'
       run: sh tests/mdns-policy/run.sh
 
+    # Wake must reach the first wake packet at once: the broadcast goes first, a stored "address:port" loses its port
+    # and a name is resolved off the caller's thread, so a slow DNS cannot hold the packets back (#148).
+    - name: Wake-on-LAN timing tests
+      if: matrix.variant == 'arm64'
+      run: sh tests/wake-on-lan/run.sh
+
+    # The stream-end "Input summary" line must be filed under the Input log category, not Stream (#87).
+    - name: Log category tests
+      if: matrix.variant == 'arm64'
+      run: sh tests/log-category/run.sh
+
     # The discovery switch reader and the quiet rules (NetworkQuiet.swift) the mDNS policy relies on.
     - name: Network quiet tests
       if: matrix.variant == 'arm64'
@@ -124,6 +135,27 @@ jobs:
       run: |
         sh tests/key-routing/run.sh
         python3 tests/key-repeat/run.py
+        python3 tests/key-synthetic-command/run.py
+
+    - name: System shortcut capture tests
+      if: matrix.variant == 'arm64'
+      run: sh tests/system-shortcut-capture/run.sh
+
+    - name: Release mouse shortcut tests
+      if: matrix.variant == 'arm64'
+      run: sh tests/release-shortcut-key/run.sh
+
+    - name: Mouse button release order and GCMouse side button tests
+      if: matrix.variant == 'arm64'
+      run: python3 tests/mouse-release-order/run.py
+
+    # With the HID driver a pad it cannot parse (an Xbox pad over Bluetooth LE) must be taken by GameController, not dropped.
+    - name: Controller routing tests
+      if: matrix.variant == 'arm64'
+      run: |
+        sh tests/ds5-presence/run.sh
+        python3 tests/gc-pad-route/run.py
+        python3 tests/hid-diagnostics/run.py
 
     - name: Stream disconnect confirmation policy
       if: matrix.variant == 'arm64'

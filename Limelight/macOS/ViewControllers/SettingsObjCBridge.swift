@@ -1402,6 +1402,11 @@ class SettingsClass: NSObject {
     return StreamShortcutProfile.defaultShortcuts()
   }
 
+  /// The custom pass-through keys Capture System Shortcuts takes in addition to the system shortcuts (#145).
+  @objc static func systemShortcutPassThrough(for key: String) -> [StreamShortcut] {
+    SettingsModel.loadSystemShortcutPassThrough(for: key)
+  }
+
   @objc static func keyboardTranslationRules(for key: String) -> [KeyboardTranslationRule] {
     SettingsModel.loadKeyboardTranslationRules(for: key)
   }

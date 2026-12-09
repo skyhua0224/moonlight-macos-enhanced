@@ -935,10 +935,16 @@ highFreqMotor:(unsigned short)highFreqMotor {
     
     self.streamView.keyboardNotifiable = self;
     self.streamView.appName = self.app.name;
-    self.streamView.startupBackdrop = [StreamBackdropStore backdropWithHost:self.app.host.uuid ?: @""
-                                                                         app:self.app.id ?: @""
-                                                                  boxArtPath:[AppAssetManager boxArtPathForApp:self.app]];
-    self.streamView.statusText = @"Starting";
+    // viewDidAppear runs again every time the window comes back from the Dock or from Command-H. The loading cover
+    // belongs to the first appearance only: the stream is running by then, the first frame has been shown and
+    // will not be announced again, so a cover put up here would never be taken down (#149).
+    if (!self.startupStatusShown) {
+        self.startupStatusShown = YES;
+        self.streamView.startupBackdrop = [StreamBackdropStore backdropWithHost:self.app.host.uuid ?: @""
+                                                                             app:self.app.id ?: @""
+                                                                      boxArtPath:[AppAssetManager boxArtPathForApp:self.app]];
+        self.streamView.statusText = @"Starting";
+    }
     self.view.window.tabbingMode = NSWindowTabbingModeDisallowed;
     self.view.window.delegate = self;
     [self prepareStreamWindowChromeForStreamingIfNeeded];
@@ -1879,6 +1885,14 @@ highFreqMotor:(unsigned short)highFreqMotor {
         self.controllerSupport = [[ControllerSupport alloc] initWithConfig:streamConfig presenceDelegate:self];
     }
     self.hidSupport = [[HIDSupport alloc] init:self.app.host];
+    __weak StreamViewController *hidReportOwner = self;
+    self.controllerSupport.hidReportSeenProvider = ^BOOL{ return hidReportOwner.hidSupport.hidGamepadReportSeen; };
+    self.controllerSupport.hidInputCountProvider = ^NSUInteger{
+        HIDSupport *hid = hidReportOwner.hidSupport;
+        return hid.hidInputValueCount + hid.hidInputReportCount;
+    };
+    self.controllerSupport.hidDiagnosticProvider = ^NSString *{ return [hidReportOwner.hidSupport hidDiagnosticSummary] ?: @"HID side: not running"; };
+    self.hidSupport.hidTakesPadHandler = ^{ [hidReportOwner.controllerSupport releaseHIDFallbackPadsToHIDDriver]; };
     [self configurePrecisionTouchpadInput];
     [self configureDirectTouchInputWithVideoWidth:streamConfig.width height:streamConfig.height stretch:streamConfig.stretchToFill];
     [self refreshTextInputConfiguration];

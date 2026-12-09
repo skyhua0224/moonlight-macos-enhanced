@@ -36,6 +36,8 @@ typedef enum : NSUInteger {
 @property (nonatomic) BOOL settingsPrewarmDone;
 @property (nonatomic, strong) NSWindowController *aboutWC;
 @property (nonatomic, strong) NSWindowController *welcomePermissionsWC;
+// The hosts window, kept so that it can be found again (and told apart from settings, about, a stream) after it was closed.
+@property (nonatomic, weak) NSWindow *hostsWindow;
 @property (nonatomic, strong) ControllerNavigation *controllerNavigation;
 @property (weak) IBOutlet NSMenuItem *themeMenuItem;
 @end
@@ -91,6 +93,7 @@ static const void *MoonlightOriginalToolbarToolTipKey = &MoonlightOriginalToolba
 
     [SparkleUpdateManager startIfConfigured];
     [self installUpdateMenuItem];
+    [self installMainWindowMenuItem];
 
     // A crash during Dolby passthrough can leave the sound device in an encoded
     // format; put it back. Switching a format can take seconds, so not on the main thread.
@@ -151,14 +154,55 @@ static const void *MoonlightOriginalToolbarToolTipKey = &MoonlightOriginalToolba
     [self applyThemePreference:[self currentThemePreference]];
 }
 
+// A click on the Dock icon of a running app. hasVisibleWindows is true for any window of the app (Apple: "any visible
+// windows in your application"; minimized ones count too), so a settings or about window left open hid the fact that
+// the hosts window was gone and the click did nothing (#129). The question is whether the hosts window itself is there.
+// While a stream runs the stream window stays in front: the Window menu still offers the hosts window then.
 - (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:(BOOL)flag {
-    if (!flag) {
-        [self createMainWindow];
-
+    if (flag && [StreamingSessionManager shared].state != StreamingStateIdle) {
+        return NO;
+    }
+    if (NSApp.isHidden) {
         return YES;
     }
-    
+    [self showMainWindow];
     return NO;
+}
+
+// Brings the hosts window forward, builds it again when it was closed. Window > Main Window and the Dock icon do this.
+- (void)showMainWindow {
+    NSWindow *window = self.hostsWindow;
+    if (window != nil && window.isMiniaturized) {
+        [window deminiaturize:nil];
+    } else if (window != nil && window.isVisible) {
+        [window makeKeyAndOrderFront:nil];
+    } else {
+        [self createMainWindow];
+    }
+    [NSApp activateIgnoringOtherApps:YES];
+}
+
+- (IBAction)showMainWindow:(id)sender {
+    [self showMainWindow];
+}
+
+// AppKit lists only the windows that are open at the end of the Window menu (the HIG asks for exactly that: "List the
+// currently open windows", and "Provide a Window menu even if your app has only one window"), so a closed hosts window
+// cannot be reached from there. This command brings it back, or builds it again.
+- (void)installMainWindowMenuItem {
+    NSMenu *windowMenu = NSApp.windowsMenu;
+    if (windowMenu == nil || [windowMenu indexOfItemWithTarget:self andAction:@selector(showMainWindow:)] >= 0) {
+        return;
+    }
+    NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:@"Main Window" action:@selector(showMainWindow:) keyEquivalent:@"0"];
+    item.target = self;
+    NSInteger front = [windowMenu indexOfItemWithTarget:nil andAction:@selector(arrangeInFront:)];
+    if (front >= 0) {
+        [windowMenu insertItem:item atIndex:front];
+        [windowMenu insertItem:[NSMenuItem separatorItem] atIndex:front + 1];
+    } else {
+        [windowMenu addItem:item];
+    }
 }
 
 - (void)applicationWillTerminate:(NSNotification *)aNotification {
@@ -172,6 +216,7 @@ static const void *MoonlightOriginalToolbarToolTipKey = &MoonlightOriginalToolba
     mainWC.window.frameAutosaveName = @"Main Window";
     [mainWC.window setMinSize:NSMakeSize(650, 350)];
     
+    self.hostsWindow = mainWC.window;
     [mainWC showWindow:self];
     [mainWC.window makeKeyAndOrderFront:nil];
     [self localizeToolbarForWindow:mainWC.window];

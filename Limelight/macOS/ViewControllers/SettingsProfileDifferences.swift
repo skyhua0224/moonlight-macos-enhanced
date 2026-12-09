@@ -596,6 +596,9 @@ enum SettingsProfileDifferences {
     Field(titleKey: "Shortcut Translation Rules") { v in
       custom(dataIdentity(v.key("keyboard.translationRules", as: Data.self)), builtIn: nil)
     },
+    Field(titleKey: "System Shortcut Pass-Through") { v in
+      custom(dataIdentity(v.key("keyboard.systemShortcutPassThrough", as: Data.self)), builtIn: nil)
+    },
     Field(titleKey: "Stream Shortcuts") { v in
       custom(
         encoded(StreamShortcutProfile.normalizedShortcuts(

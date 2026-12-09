@@ -374,6 +374,7 @@
 "Minimize" = "最小化";
 "Zoom" = "缩放";
 "Bring All to Front" = "全部置于前端";
+"Main Window" = "主窗口";
 "Help" = "帮助";
 "Moonlight Help" = "Moonlight 帮助";
 "Add Host" = "添加主机";
@@ -701,6 +702,8 @@
 "Reverb" = "混响";
 "Search terms / host / error code / category" = "搜索关键词 / 主机 / 错误码 / 分类";
 "Shortcut capture note" = "按 Esc 取消。多数动作需要两个修饰键，断开和退出可以只用一个。";
+"Release shortcut capture note" = "可以只用修饰键（录制时按住后全部松开），也可以用修饰键加普通按键，例如 ⌃⌥⇧Z。";
+"Use Moonlight preset: %@" = "使用 Moonlight 官方键位：%@";
 "Show Connection Warnings" = "显示连接质量警告";
 "Show Local Cursor" = "显示本地光标";
 "Sound Mode" = "音效模式";
@@ -964,6 +967,13 @@
 "Translation Rule System Shortcut Warning" = "这是系统快捷键：规则需要“捕获系统快捷键”和辅助功能权限，否则 macOS 也会响应。";
 "Shortcut needs system shortcut capture" = "系统快捷键：开启“捕获系统快捷键”后才能作触发键。";
 "Shortcut never captured" = "强制退出（⌥⌘Esc）和锁屏（⌃⌘Q）始终交给 macOS，不能用作触发键。";
+"System Shortcut Pass-Through" = "系统快捷键透传";
+"System Shortcut Pass-Through detail" = "“捕获系统快捷键”除内置组合外，还会拦截这里添加的组合，不让 macOS 和其他应用的全局热键先处理，并发送给主机。⌥空格已默认包含；强制退出和锁屏仍留给 macOS。";
+"System Shortcut Pass-Through needs capture" = "仅在开启“捕获系统快捷键”并授予辅助功能权限后生效。";
+"No pass-through keys" = "尚未添加按键。";
+"Add Key" = "添加按键";
+"Pass-through capture note" = "按下要添加的组合键，至少需要一个修饰键，按 Esc 取消。";
+"Pass-through list full" = "列表已满。";
 "Translation Rule Needs Capture" = "系统快捷键，仅在开启“捕获系统快捷键”时可用。";
 "Precision Touchpad Gesture Permission Title" = "串流时屏蔽 macOS 手势？";
 "Precision Touchpad Gesture Permission Message" = "触控板发送给 Windows 时，Moonlight 可以阻止调度中心、切换桌面等三/四指 macOS 手势同时在这台 Mac 上触发。这需要辅助功能权限。未授权时精确式触控板仍可使用，但这些手势也会在 Mac 上触发。";
@@ -2194,7 +2204,6 @@
 "Borderless Windowed" = "无边框全屏";
 "Shortcut requires two modifiers" = "自定义串流快捷键至少要使用两个修饰键。";
 "Shortcut must include regular key" = "这个动作需要“修饰键 + 普通按键”的组合。";
-"Shortcut modifiers only required" = "释放鼠标捕获仅支持纯修饰键快捷键。";
 "Shortcut key unsupported" = "这里暂时只支持字母键和数字键。";
 "Shortcut already in use" = "这个快捷键已经被其他功能占用了。";
 "Shortcut reserved by system" = "这个快捷键被 macOS 或 Moonlight 内建动作保留，不能用于自定义。";

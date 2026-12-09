@@ -108,6 +108,7 @@ static const NSUInteger MLMaxImeCommitLength = 4096;
         return;
     }
     if (self.systemShortcutCapture.installed) {
+        [self applyPassThroughKeysToSystemShortcutCapture];
         return;
     }
     if (![MLSystemGestureBlocker isAccessibilityTrusted]) {
@@ -121,7 +122,22 @@ static const NSUInteger MLMaxImeCommitLength = 4096;
     if (self.systemShortcutCapture == nil) {
         self.systemShortcutCapture = [[MLSystemShortcutCapture alloc] init];
     }
-    [self.systemShortcutCapture installWithReason:reason];
+    if ([self.systemShortcutCapture installWithReason:reason]) {
+        [self applyPassThroughKeysToSystemShortcutCapture];
+    }
+}
+
+// The user's custom pass-through keys (Settings > Keyboard & Mouse): the tap takes them as well as the system shortcuts
+// (#145). Read again whenever the capture is refreshed, so a change made while streaming applies.
+- (void)applyPassThroughKeysToSystemShortcutCapture {
+    NSArray<StreamShortcut *> *shortcuts = [SettingsClass systemShortcutPassThroughFor:self.app.host.uuid];
+    NSUInteger count = MIN(shortcuts.count, (NSUInteger)ML_PASS_THROUGH_KEY_CAPACITY);
+    MLPassThroughKey keys[ML_PASS_THROUGH_KEY_CAPACITY];
+    for (NSUInteger i = 0; i < count; i++) {
+        keys[i].keyCode = shortcuts[i].keyCode;
+        keys[i].flags = (uint64_t)shortcuts[i].modifierFlagsRaw;
+    }
+    [self.systemShortcutCapture setPassThroughKeys:keys count:count];
 }
 
 #pragma mark - Direct Caps Lock
