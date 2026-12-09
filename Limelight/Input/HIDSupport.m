@@ -1214,6 +1214,28 @@ static unsigned short HIDPositionalKeyCode(unsigned short macKeyCode) {
     return HIDPackKeyPair((short)(0x8000 | (positional != nil ? [positional shortValue] : 0)), 0);
 }
 
+// The stream window reports every Command edge here before the deferral logic decides what the host sees of it, so a
+// held Command is known even while its edge is still held back from the host.
+- (void)noteKeyboardCommandEdgeForEvent:(NSEvent *)event {
+    if (event.type != NSEventTypeFlagsChanged ||
+        (event.keyCode != kVK_Command && event.keyCode != kVK_RightCommand)) {
+        return;
+    }
+    self.keyboardCommandEdgeHeld = (event.modifierFlags & NSEventModifierFlagCommand) != 0;
+}
+
+// A key event can claim Command in its flags with no Command edge behind it: another app posts Command+C to read a
+// selection and sends no modifier key. Such a Command lasts as long as the event, so it is not held on the host past
+// the key up (#144). Platform state cannot tell the two apart, because a posted event updates it too.
+- (BOOL)eventCarriesCommandWithoutPhysicalEdge:(NSEvent *)event {
+    if ((event.modifierFlags & NSEventModifierFlagCommand) == 0 || self.keyboardCommandEdgeHeld) {
+        return NO;
+    }
+    HIDKeyboardPhysicalModifierMask commandMask =
+        HIDKeyboardPhysicalModifierMaskLeftCommand | HIDKeyboardPhysicalModifierMaskRightCommand;
+    return (self.keyboardPhysicalModifierSourceMask & commandMask) == 0;
+}
+
 - (void)keyDown:(NSEvent *)event {
     if (self.shouldSendInputEvents) {
         [self syncKeyboardModifierStateForEvent:event];
@@ -1263,6 +1285,7 @@ static unsigned short HIDPositionalKeyCode(unsigned short macKeyCode) {
 
 - (void)keyUp:(NSEvent *)event {
     if (self.shouldSendInputEvents) {
+        BOOL eventScopedCommand = [self eventCarriesCommandWithoutPhysicalEdge:event];
         [self syncKeyboardModifierStateForEvent:event];
         char modifiers = [self translatedModifierFlagsForEvent:event];
         PML_INPUT_STREAM_CONTEXT inputCtx = HIDInputContext(self);
@@ -1284,6 +1307,11 @@ static unsigned short HIDPositionalKeyCode(unsigned short macKeyCode) {
         HIDDispatchInput(self, inputCtx, ^{
             LiSendKeyboardEvent2Ctx(inputCtx, keyCode, KEY_ACTION_UP, modifiers, keyFlags);
         });
+        if (eventScopedCommand) {
+            // Nothing will report a release for a Command that only this event claimed, so give it back with the key
+            // (#144). A Command the stream window saw go down is released by its own edge instead.
+            [self syncKeyboardModifierStateForEvent:nil];
+        }
     }
 }
 
@@ -1347,6 +1375,7 @@ static unsigned short HIDPositionalKeyCode(unsigned short macKeyCode) {
     self.keyboardPhysicalModifierSourceMask = 0;
     self.keyboardRemoteModifierMask = 0;
     self.keyboardDeferredShortcutTranslationCommandMask = 0;
+    self.keyboardCommandEdgeHeld = NO;
 
     // Non-modifier keys still held are released with the exact (VK, flags) pair
     // their key-down used, so a typed-character key cannot stay stuck on the host.

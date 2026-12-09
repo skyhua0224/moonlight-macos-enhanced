@@ -124,6 +124,7 @@ jobs:
       run: |
         sh tests/key-routing/run.sh
         python3 tests/key-repeat/run.py
+        python3 tests/key-synthetic-command/run.py
 
     - name: Stream disconnect confirmation policy
       if: matrix.variant == 'arm64'

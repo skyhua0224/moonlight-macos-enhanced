@@ -2306,6 +2306,7 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
 }
 
 - (void)flagsChanged:(NSEvent *)event {
+    [self.hidSupport noteKeyboardCommandEdgeForEvent:event];
     [self routeFlagsChangedToInputMethod:event];
     if (event.keyCode == kVK_CapsLock) {
         BOOL state = (event.modifierFlags & NSEventModifierFlagCapsLock) != 0;
