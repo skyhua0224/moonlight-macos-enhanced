@@ -936,7 +936,8 @@ static short HIDVirtualKeyForTypedCharacter(UniChar character) {
     HIDPadSlot *pad = self.currentPad;
     if (pad != nil) {
         pad.reportSeen = YES;
-        (void)[self assignPlayerForPad:pad];
+        // Only when HID carries the pad: a number held under the GameController driver would be taken from the pads that send.
+        if (self.controllerDriver == 0) (void)[self assignPlayerForPad:pad];
     }
 }
 
@@ -1007,6 +1008,9 @@ static int HIDPadFamilyOfDevice(IOHIDDeviceRef device) {
     base.isMouseMode = pad.isMouseMode;
     base.lastMouseModeButtonFlags = pad.lastMouseModeButtonFlags;
     base.menuGesture = pad.menuGesture;
+    // The display tick moves the pointer from the base controller in gamepad-mouse mode: it follows the pad that spoke last.
+    base.lastRightStickX = pad.lastRightStickX;
+    base.lastRightStickY = pad.lastRightStickY;
 }
 
 // The pad's player number, taken on its first send. NO when none is free.
@@ -2704,6 +2708,7 @@ void myHIDDeviceRemovalCallback(void * _Nullable        context,
     self.controller.menuGesture = (ControllerMenuGesture){0};
     // The pad that went away frees its own number and its own virtual pad on the host; the others stay.
     HIDPadSlot *gone = [self takePadSlotForDevice:device];
+    if (gone != nil) self.controller.lastRightStickX = self.controller.lastRightStickY = 0;  // a held stick must not keep moving the pointer
     if (gone != nil && gone.player >= 0) {
         const int player = gone.player;
         if (self.hidPadReleaseHandler != nil) self.hidPadReleaseHandler(player);
@@ -2755,15 +2760,21 @@ void myHIDDeviceRemovalCallback(void * _Nullable        context,
     PML_INPUT_STREAM_CONTEXT input = HIDInputContext(self);
     int heldMouseButtons = self.controller.lastMouseModeButtonFlags;
     if (input && self.shouldSendInputEvents) {
-        int player = self.controller.playerIndex;
+        // Mouse mode silences every pad, so each pad the host knows lets go of what it holds.
+        NSMutableArray<NSNumber *> *players = [NSMutableArray array];
+        if (active && ds5_hid_may_send(self.hidGamepadReportSeen)) {
+            for (HIDPadSlot *slot in self.padSlots) {
+                if (slot.reportSeen && slot.player >= 0 && slot.announced) [players addObject:@(slot.player)];
+            }
+        }
         const unsigned activeMask = [self hidActiveMaskFor:self.currentPad];
         HIDDispatchInput(self, input, ^{
             if (heldMouseButtons & A_FLAG)
                 LiSendMouseButtonEventCtx(input, BUTTON_ACTION_RELEASE, BUTTON_LEFT);
             if (heldMouseButtons & B_FLAG)
                 LiSendMouseButtonEventCtx(input, BUTTON_ACTION_RELEASE, BUTTON_RIGHT);
-            if (active && ds5_hid_may_send(self.hidGamepadReportSeen))
-                LiSendMultiControllerEventCtx(input, player, activeMask, 0, 0, 0, 0, 0, 0, 0);
+            for (NSNumber *player in players)
+                LiSendMultiControllerEventCtx(input, player.shortValue, activeMask, 0, 0, 0, 0, 0, 0, 0);
         });
     }
     self.controller.isMouseMode = active;

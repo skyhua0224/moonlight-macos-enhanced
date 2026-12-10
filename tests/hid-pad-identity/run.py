@@ -51,7 +51,8 @@ region = region.replace("CFAbsoluteTimeGetCurrent()", "gNow")
 
 methods = []
 for signature in ("- (void)markHIDGamepadReportSeen", "- (HIDPadSlot *)padSlotForDevice:", "- (HIDPadSlot *)takePadSlotForDevice:",
-                  "- (void)runWithPadSlot:", "- (BOOL)assignPlayerForPad:", "- (unsigned)hidActiveMaskFor:", "- (void)sendControllerEvent {"):
+                  "- (void)runWithPadSlot:", "- (BOOL)assignPlayerForPad:", "- (unsigned)hidActiveMaskFor:", "- (void)sendControllerEvent {",
+                  "- (void)setGamepadMouseModeActive:"):
     methods.append(extract_block(hid, signature))
 methods_text = "\n\n".join(methods)
 methods_text = methods_text.replace("IOHIDDeviceGetProperty(device, CFSTR(kIOHIDSerialNumberKey))", "fakeSerial(device)")
@@ -111,6 +112,12 @@ int LiSendMultiControllerEventCtx(PML_INPUT_STREAM_CONTEXT ctx, short player, sh
     (void)ctx; gStates[gStateCount++] = (State){player, (unsigned)(unsigned short)mask, buttons, lt, rt, lx, ly, rx, ry}; return 0;
 }
 
+#define BUTTON_ACTION_RELEASE 8
+#define BUTTON_LEFT 1
+#define BUTTON_RIGHT 3
+static NSString *const HIDMouseModeToggledNotification = @"HIDMouseModeToggled";
+int LiSendMouseButtonEventCtx(PML_INPUT_STREAM_CONTEXT ctx, char action, int button) { (void)ctx; (void)action; (void)button; return 0; }
+
 // Devices and elements the code under test reads.
 typedef struct { unsigned vid, pid; xbox_descriptor_facts facts; const char *serial; } FakeDevice;
 typedef struct { long long min, max; uint32_t page, usage; } FakeElement;
@@ -151,7 +158,9 @@ FAMILY_FN_HERE
 @property(nonatomic) unsigned char lastLeftTrigger, lastRightTrigger;
 @property(nonatomic) short lastLeftStickX, lastLeftStickY, lastRightStickX, lastRightStickY;
 @property(nonatomic) BOOL isMouseMode;
-@property(nonatomic) int lastMouseModeButtonFlags;
+@property(nonatomic) int lastMouseModeButtonFlags, trackpadMouseButton;
+@property(nonatomic) BOOL primaryTouchActive, secondaryTouchActive;
+@property(nonatomic) float trackpadMouseAccumulatedX, trackpadMouseAccumulatedY, trackpadScrollAccumulatedY;
 @property(nonatomic) ControllerMenuGesture menuGesture;
 @end
 @implementation Controller
@@ -198,6 +207,7 @@ FAMILY_FN_HERE
 - (HIDPadSlot *)takePadSlotForDevice:(IOHIDDeviceRef)device;
 - (void)markHIDGamepadReportSeen;
 - (void)sendControllerEvent;
+- (void)setGamepadMouseModeActive:(BOOL)active;
 @end
 
 @implementation HIDSupport
@@ -352,6 +362,29 @@ int main(void) {
             [s runWithPadSlot:slot body:^{ [s markHIDGamepadReportSeen]; [s sendControllerEvent]; }];
             CHECK(gArrivalCount == 2 && gArrivals[1].player == 1 && gArrivals[1].type == LI_CTYPE_PS_FOR_TEST && gArrivals[0].type == LI_CTYPE_XBOX_FOR_TEST);
         }
+
+        printf("A pad GameController carries takes no number from the HID driver:\n");
+        s = fresh(0);
+        s.controllerDriver = 1;
+        press(s, &seriesA, 1, 1);
+        CHECK(gAssigned == 0 && gArrivalCount == 0 && gStateCount == 0);
+
+        printf("Gamepad-mouse mode, two pads:\n");
+        s = fresh(0);
+        press(s, &seriesA, 1, 1);
+        press(s, &seriesB, 2, 1);
+        deliver(s, &seriesA, &stick, kHIDPage_GenericDesktop, 0x32, 65535);   // pad A's right stick, held
+        deliver(s, &seriesA, &stick, kHIDPage_GenericDesktop, 0x35, 32768);
+        before = gStateCount;
+        [s setGamepadMouseModeActive:YES];
+        CHECK(gStateCount == before + 2);                                      // both pads let go
+        for (int player = 0; player < 2; player++) {
+            State released = lastStateOf(player);
+            CHECK(released.player == player && released.buttons == 0 && released.rx == 0 && released.mask == 0x3);
+        }
+        CHECK(s.controller.lastRightStickX == 32767);                          // the display tick reads the held stick here
+        myHIDDeviceRemovalCallback((__bridge void *)s, 0, NULL, (IOHIDDeviceRef)&seriesA);
+        CHECK(s.controller.lastRightStickX == 0);                              // and the pointer stops with the pad
 
         printf(failures ? "FAIL: %d check(s) failed\n" : "PASS: hid pad identity\n", failures);
     }

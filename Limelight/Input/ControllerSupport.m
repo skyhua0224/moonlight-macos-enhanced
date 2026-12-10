@@ -1335,7 +1335,7 @@ static const double MOUSE_SPEED_DIVISOR = 2.5;
     NSUInteger count = 0;
     if (@available(macOS 11.0, *)) {
         for (GCController *controller in GCController.controllers) {
-            if (controller.extendedGamepad == nil) continue;  // a micro gamepad or a motion controller is no pad of the session
+            if (![self isSupportedGamepad:controller]) continue;  // a micro gamepad or a motion controller is no pad of the session
             if (![controller.extendedGamepad isKindOfClass:[GCDualSenseGamepad class]]) count++;
         }
     }
