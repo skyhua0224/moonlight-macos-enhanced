@@ -89,6 +89,14 @@
 /// The HID driver is about to carry its first pad: a pad taken through the GameController fallback is released so the same
 /// pad does not send on both paths. Main thread only.
 - (void)releaseHIDFallbackPadsToHIDDriver;
+// Player numbers of pads the HID driver carries, in the set GameController pads use, so the active mask of every packet
+// names all pads. reserve returns the number (the remembered one for the same pad when it is free; -1 when all four are in
+// use; 0 when the stream is not multi-controller) and release frees it. activePlayerMask is the mask for the packets.
+- (int)reserveHIDPlayerWithMemoryKey:(NSString *)memoryKey;
+- (void)releaseHIDPlayer:(int)player;
+- (unsigned)activePlayerMask;
+// Connected pads that are not DualSense pads (GameController's list), for the launch's declared host gamepad.
++ (NSUInteger)connectedNonDualSensePadCount;
 // Whether a pad is assigned to this player number.
 - (BOOL)hasPlayer:(unsigned short)player;
 - (void)setGamepadMouseModeLongPressMenuEnabled:(BOOL)enabled;

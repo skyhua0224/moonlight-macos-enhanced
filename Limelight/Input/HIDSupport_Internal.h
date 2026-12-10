@@ -20,6 +20,7 @@
 
 #include "Limelight.h"
 #include "Limelight-internal.h"
+#include "XboxHIDLayout.h"
 
 #import <Carbon/Carbon.h>
 #import <IOKit/hid/IOHIDManager.h>
@@ -28,7 +29,22 @@
 
 @import GameController;
 
+// One physical HID pad: its own state (buttons, sticks, triggers), its own player number, and whether the host has heard of it.
+// Two pads were one pad before: all of them wrote into one Controller and sent as player 0 with the active mask 1.
+@interface HIDPadSlot : NSObject
+@property (nonatomic) uintptr_t device;
+@property (nonatomic, strong) Controller *controller;
+@property (nonatomic) int player;            // -1 until the pad first sends
+@property (nonatomic) BOOL announced;        // the arrival packet went out
+@property (nonatomic) BOOL reportSeen;       // a parsed value or report of this pad opened its send gate
+@property (nonatomic) uint32_t physicalButtons;
+@property (nonatomic) int family;            // pad_family
+@property (nonatomic, copy) NSString *memoryKey;
+@end
+
 @interface HIDSupport () <CoreHIDMouseDriverDelegate>
+@property (nonatomic, strong) NSMutableArray<HIDPadSlot *> *padSlots;
+@property (nonatomic, strong, nullable) HIDPadSlot *currentPad;  // the pad whose callback is running, nil outside one
 @property (nonatomic) unsigned short authoredRumbleLow;
 @property (nonatomic) unsigned short authoredRumbleHigh;
 @property (nonatomic) uint32_t authoredRumbleSequence;
@@ -172,6 +188,12 @@
 @property (atomic) uint64_t suppressAppKitScrollUntilMsY;
 
 - (void)sendControllerEvent;
+- (HIDPadSlot *)padSlotForDevice:(IOHIDDeviceRef)device;
+- (HIDPadSlot *)takePadSlotForDevice:(IOHIDDeviceRef)device;
+- (BOOL)assignPlayerForPad:(HIDPadSlot *)pad;
+- (xbox_stick_shaping)xboxStickShapingForRightStick:(BOOL)right;
+- (void)runWithPadSlot:(HIDPadSlot *)slot body:(void (^)(void))body;
+- (unsigned)hidActiveMaskFor:(HIDPadSlot *)slot;
 - (void)updateGamepadMenuGesture;
 - (void)setGamepadMouseModeActive:(BOOL)active;
 - (KeyboardCompatibilityMode)keyboardCompatibilityMode;

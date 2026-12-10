@@ -16,6 +16,7 @@
 #import "Ds5HapticsAudioRenderer.h"
 #import "Ds5BluetoothAudioRenderer.h"
 #import "MLDualSenseTouchpad.h"
+#import "PadIdentity.h"
 #include "../../modules/controller-feedback/ControllerFeedbackEnvelope.h"
 #include "Limelight.h"
 #include "Limelight-internal.h"
@@ -58,6 +59,18 @@ static inline PML_INPUT_STREAM_CONTEXT ControllerInputContext(ControllerSupport 
         LiSetThreadConnectionContext(ctx->connectionContext);
     }
     return ctx;
+}
+
+// The make of a GameController pad: its profile class first (the class is what GameController itself knows), then the
+// names it reports.
+static pad_family ControllerPadFamily(GCController *controller) {
+    if (controller == nil) return PAD_FAMILY_UNKNOWN;
+    GCExtendedGamepad *extended = controller.extendedGamepad;
+    if ([extended isKindOfClass:[GCDualSenseGamepad class]] || [extended isKindOfClass:[GCDualShockGamepad class]]) {
+        return PAD_FAMILY_PLAYSTATION;
+    }
+    if ([extended isKindOfClass:[GCXboxGamepad class]]) return PAD_FAMILY_XBOX;
+    return pad_family_from_names(controller.productCategory.UTF8String, controller.vendorName.UTF8String);
 }
 
 static short ApplyStickCalibration(short rawX, short rawY, CGFloat deadzone,
@@ -1315,6 +1328,18 @@ static const double MOUSE_SPEED_DIVISOR = 2.5;
             [self updateFinished:controller];
         }
     }
+}
+
++ (NSUInteger)connectedNonDualSensePadCount
+{
+    NSUInteger count = 0;
+    if (@available(macOS 11.0, *)) {
+        for (GCController *controller in GCController.controllers) {
+            if (![self isSupportedGamepad:controller]) continue;  // a micro gamepad or a motion controller is no pad of the session
+            if (![controller.extendedGamepad isKindOfClass:[GCDualSenseGamepad class]]) count++;
+        }
+    }
+    return count;
 }
 
 + (BOOL)hasDualSenseController
@@ -2666,21 +2691,23 @@ static NSInteger PadAudioDefault(NSString *key, NSInteger fallback, NSInteger lo
             GCExtendedGamepad *extended = controller.gamepad.extendedGamepad;
             BOOL hasTouchpad = [extended isKindOfClass:[GCDualSenseGamepad class]] ||
                                [extended isKindOfClass:[GCDualShockGamepad class]];
-            // Keep the arrival type in the same family as the gamepad= value
-            // declared on launch/resume, so the host never sees two answers.
+            // The arrival names what this pad is. The session's declared gamepad= value (one answer for the whole
+            // session, ds5 as soon as a DualSense exists) must not decide it: an Xbox pad was announced as a
+            // PlayStation pad that way (#139). It is the answer only for a pad whose maker is not known.
+            unsigned declaredType = LI_CTYPE_UNKNOWN;
             if ([self.clientGamepad isEqualToString:@"x360"]) {
-                controllerType = LI_CTYPE_XBOX;
+                declaredType = LI_CTYPE_XBOX;
             } else if ([self.clientGamepad isEqualToString:@"ds4"] ||
                        [self.clientGamepad isEqualToString:@"ds5"]) {
-                controllerType = LI_CTYPE_PS;
+                declaredType = LI_CTYPE_PS;
             } else if (self.controllerVirtualType == 1) {
-                controllerType = LI_CTYPE_XBOX;
+                declaredType = LI_CTYPE_XBOX;
             } else if (self.controllerVirtualType == 2) {
-                controllerType = LI_CTYPE_PS;
-            } else if (hasTouchpad) {
-                controllerType = LI_CTYPE_PS;
+                declaredType = LI_CTYPE_PS;
             }
-            BOOL allowsPlayStationExtensions = controllerType != LI_CTYPE_XBOX;
+            const pad_family family = ControllerPadFamily(controller.gamepad);
+            controllerType = (uint8_t)pad_wire_type(family, hasTouchpad ? LI_CTYPE_PS : declaredType);
+            BOOL allowsPlayStationExtensions = controllerType != LI_CTYPE_XBOX && controllerType != LI_CTYPE_NINTENDO;
             if (!hasTouchpad) supportedButtonFlags |= TOUCHPAD_FLAG;
             if (hasTouchpad && allowsPlayStationExtensions) {
                 capabilities |= LI_CCAP_TOUCHPAD;
@@ -3334,8 +3361,8 @@ static NSInteger PadAudioDefault(NSString *key, NSInteger fallback, NSInteger lo
 }
 
 // The HID driver delivered its first parsed value of a pad while GameController already holds a pad through the fallback
-// above (the pad was idle for a few scans, so the HID side looked silent). The HID driver sends as player 0, so one of the
-// two has to let go or the same pad is reported twice. The HID driver wins: it was chosen, and the fallback exists only for
+// above (the pad was idle for a few scans, so the HID side looked silent). The HID driver announces the pad under a number
+// of its own, so one of the two has to let go or the same pad is reported twice. The HID driver wins: it was chosen, and the fallback exists only for
 // a pad it cannot deliver. Called on the main thread by HIDSupport before its send gate opens.
 - (void)releaseHIDFallbackPadsToHIDDriver {
     if (_hidFallbackPads.count == 0) return;
@@ -3351,8 +3378,8 @@ static NSInteger PadAudioDefault(NSString *key, NSInteger fallback, NSInteger lo
         _controllerNumbers &= ~(1 << player);
         [self cleanupControllerHaptics:limeController];
         limeController.gamepad = nil;
-        // The host's pad for player 0 stays: the HID driver's next packet is for the same pad. Another number is freed.
-        if (limeController.controllerAnnounced && player != 0) {
+        // The HID driver announces its pad under a number of its own, so the host's pad of this number goes away.
+        if (limeController.controllerAnnounced) {
             PML_INPUT_STREAM_CONTEXT inputCtx = ControllerInputContext(self);
             if (inputCtx != NULL && LiInputContextIsInitialized(inputCtx)) {
                 [_controllerStreamLock lock];
@@ -3388,6 +3415,39 @@ static NSInteger PadAudioDefault(NSString *key, NSInteger fallback, NSInteger lo
     Log(LOG_W, @"[hid-silent] GameController lists a pad (vendor=%@ category=%@) but IOHIDManager delivered no input for it in %.0f s. %@",
         controller.vendorName ?: @"?", controller.productCategory ?: @"?", now - first.doubleValue,
         self.hidDiagnosticProvider != nil ? self.hidDiagnosticProvider() : @"HID side: not reported");
+}
+
+// ---- Pad numbers of the HID driver ---------------------------------------------------------------------------------
+// GameController pads and HID pads share one set of player numbers (_controllerNumbers), so the active mask every packet
+// carries names all of them. A packet whose mask lacks a pad's bit frees that pad on the host.
+
+- (int)reserveHIDPlayerWithMemoryKey:(NSString *)memoryKey {
+    @synchronized (self) {
+        if (!_multiController) return 0;  // one pad only: every pad is the first
+        const int preferred = _lastPlayerForKey[memoryKey] != nil ? _lastPlayerForKey[memoryKey].intValue : -1;
+        const int number = ds5_pad_choose_number((unsigned)_controllerNumbers, preferred);
+        if (number < 0) return -1;
+        if (_lastPlayerForKey == nil) _lastPlayerForKey = [NSMutableDictionary dictionary];
+        if (memoryKey != nil) _lastPlayerForKey[memoryKey] = @(number);
+        _controllerNumbers |= (1 << number);
+        Log(LOG_I, @"[controller-hid] reserved player %d for HID pad %@ (mask now 0x%x)", number, memoryKey ?: @"?",
+            (unsigned)ds5_pad_active_mask((unsigned)_controllerNumbers));
+        return number;
+    }
+}
+
+- (void)releaseHIDPlayer:(int)player {
+    @synchronized (self) {
+        if (!_multiController || player < 0 || player >= DS5_PAD_MAX) return;
+        _controllerNumbers &= ~(1 << player);
+        Log(LOG_I, @"[controller-hid] released player %d (mask now 0x%x)", player, (unsigned)ds5_pad_active_mask((unsigned)_controllerNumbers));
+    }
+}
+
+- (unsigned)activePlayerMask {
+    @synchronized (self) {
+        return _multiController ? ds5_pad_active_mask((unsigned)_controllerNumbers) : 1u;
+    }
 }
 
 - (BOOL)hasPlayer:(unsigned short)player {

@@ -12,6 +12,7 @@
 #import "AppAssetManager.h"
 #import "RemoteUSBForwardingSession.h"
 #import "ConnectionEndpointStore.h"
+#import "PadIdentity.h"
 #include <net/if.h>
 #include "Limelight.h"
 #include "../../../modules/controller-feedback/ControllerFeedbackEnvelope.h"
@@ -1838,15 +1839,19 @@ highFreqMotor:(unsigned short)highFreqMotor {
     // purpose: the host treats "auto" as a declared choice that overrides its
     // own per-app/global controller selection, while an absent parameter keeps
     // that selection. The one Automatic exception is a connected DualSense,
-    // which still declares ds5 as before. ControllerSupport derives the
-    // arrival type from the same value so both always name one family.
+    // which still declares ds5 as before, but only while every pad present is a
+    // DualSense: a declared ds5 makes the host emulate a DualSense for every pad of
+    // the session, so with an Xbox pad next to it nothing is declared and each pad
+    // is emulated from what its own arrival says (#139). The arrival type names the
+    // pad it belongs to; the declared value decides it only for a pad of unknown make.
     NSString *declaredGamepad = nil;
     switch (streamConfig.controllerVirtualType) {
         case 1: declaredGamepad = @"x360"; break;
         case 2: declaredGamepad = @"ds4"; break;
         case 3: declaredGamepad = @"ds5"; break;
         default:
-            if ([ControllerSupport hasDualSenseController]) {
+            if (pad_declare_ds5_automatically([ControllerSupport hasDualSenseController] ? 1u : 0u,
+                                              (unsigned)[ControllerSupport connectedNonDualSensePadCount])) {
                 declaredGamepad = @"ds5";
             }
             break;
@@ -1893,6 +1898,13 @@ highFreqMotor:(unsigned short)highFreqMotor {
     };
     self.controllerSupport.hidDiagnosticProvider = ^NSString *{ return [hidReportOwner.hidSupport hidDiagnosticSummary] ?: @"HID side: not running"; };
     self.hidSupport.hidTakesPadHandler = ^{ [hidReportOwner.controllerSupport releaseHIDFallbackPadsToHIDDriver]; };
+    // The HID driver's pads take their player numbers from the same set as GameController's, and announce themselves.
+    self.hidSupport.hidPadReserveHandler = ^int(NSString *key) { return [hidReportOwner.controllerSupport reserveHIDPlayerWithMemoryKey:key]; };
+    self.hidSupport.hidPadReleaseHandler = ^(int player) { [hidReportOwner.controllerSupport releaseHIDPlayer:player]; };
+    self.hidSupport.hidActiveMaskProvider = ^unsigned { return [hidReportOwner.controllerSupport activePlayerMask]; };
+    // Whether the HID driver carries the pads that are not DualSense pads is decided once, at stream start, the same way
+    // ControllerSupport decides what it takes: a DualSense that connects later must not switch the HID pads off.
+    self.hidSupport.controllerDriverOverride = streamConfig.controllerSupportDualSenseOnly ? 0 : 1;
     [self configurePrecisionTouchpadInput];
     [self configureDirectTouchInputWithVideoWidth:streamConfig.width height:streamConfig.height stretch:streamConfig.stretchToFill];
     [self refreshTextInputConfiguration];

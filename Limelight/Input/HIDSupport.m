@@ -8,6 +8,7 @@
 #import "HIDSupport_Internal.h"
 #import "DS5PadPresence.h"
 #import "XboxHIDLayout.h"
+#import "PadIdentity.h"
 #import "KeyboardRouting.h"
 
 #import <IOKit/hid/IOHIDElement.h>
@@ -399,6 +400,9 @@ static short HIDVirtualKeyForTypedCharacter(UniChar character) {
 @implementation HIDInputDiagnosticsSnapshot
 @end
 
+@implementation HIDPadSlot
+@end
+
 @implementation HIDSupport {
     // Mac key code -> packed (VK, flags) of the key-down that is still held.
     // Guarded by _pressedKeyPairsLock; written from key events, drained by
@@ -416,6 +420,9 @@ static short HIDVirtualKeyForTypedCharacter(UniChar character) {
     CFAbsoluteTime _typedLayoutCheckTime;
     NSInteger _loggedKeyMappingMode;
     NSString *_loggedKeyMappingLayoutID;
+    // The user's stick settings as the GameController path applies them (left, right), re-read once a second.
+    xbox_stick_shaping _xboxShaping[2];
+    CFAbsoluteTime _xboxShapingReadAt;
 }
 
 @synthesize shouldSendInputEvents = _shouldSendInputEvents;
@@ -433,11 +440,16 @@ static short HIDVirtualKeyForTypedCharacter(UniChar character) {
         if (self.controllerDriver == 0 && ds5_hid_may_send(self.hidGamepadReportSeen)) {
             PML_INPUT_STREAM_CONTEXT input = HIDInputContext(self);
             if (HIDValidateInputContext(input, "pause-controller-input")) {
-                int player = self.controller.playerIndex;
-                [self traceHIDControllerSend:"pause-neutral" player:player mask:1];
-                HIDDispatchInput(self, input, ^{
-                    LiSendMultiControllerEventCtx(input, player, 1, 0, 0, 0, 0, 0, 0, 0);
-                });
+                // Every pad that has spoken gets its own neutral state.
+                for (HIDPadSlot *slot in [self.padSlots copy]) {
+                    if (!slot.reportSeen || slot.player < 0 || !slot.announced) continue;
+                    const int player = slot.player;
+                    const unsigned mask = [self hidActiveMaskFor:slot];
+                    [self traceHIDControllerSend:"pause-neutral" player:player mask:(int)mask];
+                    HIDDispatchInput(self, input, ^{
+                        LiSendMultiControllerEventCtx(input, player, mask, 0, 0, 0, 0, 0, 0, 0);
+                    });
+                }
             }
         }
         [self rumbleLowFreqMotor:0 highFreqMotor:0];
@@ -839,6 +851,8 @@ static short HIDVirtualKeyForTypedCharacter(UniChar character) {
         [self rumbleSync];
 
         self.controller = [[Controller alloc] init];
+        self.padSlots = [NSMutableArray array];
+        self.controllerDriverOverride = -1;
         [self refreshGamepadMouseModeConfiguration];
         
         for (GCMouse *mouse in GCMouse.mice) {
@@ -910,21 +924,163 @@ static short HIDVirtualKeyForTypedCharacter(UniChar character) {
 
 // The first parsed value or report of a real pad opens the send gate. GameController may already hold that pad through
 // the fallback (it took the pad because the HID side was silent): it lets go first, so one pad never sends on both paths.
+// The gate is per pad: another pad's first value does not make a pad that has said nothing send.
 - (void)markHIDGamepadReportSeen {
-    if (self.hidGamepadReportSeen) return;
-    void (^handler)(void) = self.hidTakesPadHandler;
-    if (handler != nil) handler();
-    self.hidGamepadReportSeen = YES;
+    if (!self.hidGamepadReportSeen) {
+        void (^handler)(void) = self.hidTakesPadHandler;
+        if (handler != nil) handler();
+        self.hidGamepadReportSeen = YES;
+    }
+    // The pad takes its number now, after a GameController pad it replaces has let go of its own, so the shortcuts that
+    // follow its very first value already speak for this pad and no other.
+    HIDPadSlot *pad = self.currentPad;
+    if (pad != nil) {
+        pad.reportSeen = YES;
+        // Only when HID carries the pad: a number held under the GameController driver would be taken from the pads that send.
+        if (self.controllerDriver == 0) (void)[self assignPlayerForPad:pad];
+    }
+}
+
+// ---- One slot per physical HID pad -------------------------------------------------------------------------------
+// A pad the HID driver knows how to read gets a slot on its first callback. The slot holds the pad's own Controller
+// (buttons, sticks, triggers), its player number (taken from the set GameController's pads use) and whether the host has
+// heard of it. The parsers still write to self.controller: runWithPadSlot: points it at the slot's controller for the
+// length of one callback. All of it runs on the main thread, where the manager's callbacks run.
+
+static int HIDPadFamilyOfDevice(IOHIDDeviceRef device) {
+    if (isXbox(device) || isKingKong(device)) return PAD_FAMILY_XBOX;
+    if (isPS4(device)) return PAD_FAMILY_PLAYSTATION;
+    if (isNintendo(device)) return PAD_FAMILY_NINTENDO;
+    return PAD_FAMILY_UNKNOWN;  // a DualSense or anything else: GameController carries it, the HID driver says nothing
+}
+
+- (HIDPadSlot *)padSlotForDevice:(IOHIDDeviceRef)device {
+    for (HIDPadSlot *slot in self.padSlots) {
+        if (slot.device == (uintptr_t)device) return slot;
+    }
+    const int family = HIDPadFamilyOfDevice(device);
+    if (family == PAD_FAMILY_UNKNOWN) return nil;
+    HIDPadSlot *slot = [[HIDPadSlot alloc] init];
+    slot.device = (uintptr_t)device;
+    slot.family = family;
+    slot.player = -1;
+    slot.controller = [[Controller alloc] init];
+    CFTypeRef serial = IOHIDDeviceGetProperty(device, CFSTR(kIOHIDSerialNumberKey));
+    slot.memoryKey = [NSString stringWithFormat:@"hid:%04x:%04x:%@", usbIdFromDevice(device, @kIOHIDVendorIDKey),
+                      usbIdFromDevice(device, @kIOHIDProductIDKey),
+                      (serial != NULL && CFGetTypeID(serial) == CFStringGetTypeID()) ? (__bridge NSString *)serial : @""];
+    [self.padSlots addObject:slot];
+    Log(LOG_I, @"[controller-hid] pad slot created: %@ family=%d (%lu HID pad(s))", slot.memoryKey, family, (unsigned long)self.padSlots.count);
+    return slot;
+}
+
+- (HIDPadSlot *)takePadSlotForDevice:(IOHIDDeviceRef)device {
+    for (NSUInteger i = 0; i < self.padSlots.count; i++) {
+        HIDPadSlot *slot = self.padSlots[i];
+        if (slot.device != (uintptr_t)device) continue;
+        [self.padSlots removeObjectAtIndex:i];  // not inside a fast enumeration of the array
+        return slot;
+    }
+    return nil;
+}
+
+// Runs a callback's body as the pad of `slot`. Gamepad-mouse mode and the Menu long press belong to the stream, not to a
+// pad: they are copied in from the base controller and back out.
+- (void)runWithPadSlot:(HIDPadSlot *)slot body:(void (^)(void))body {
+    if (slot == nil || self.currentPad != nil) {
+        body();
+        return;
+    }
+    Controller *base = self.controller;
+    Controller *pad = slot.controller;
+    const uint32_t savedPhysical = self.controllerShortcutPhysicalButtons;
+    pad.isMouseMode = base.isMouseMode;
+    pad.lastMouseModeButtonFlags = base.lastMouseModeButtonFlags;
+    pad.menuGesture = base.menuGesture;
+    self.controllerShortcutPhysicalButtons = slot.physicalButtons;
+    self.controller = pad;
+    self.currentPad = slot;
+    body();
+    self.currentPad = nil;
+    self.controller = base;
+    slot.physicalButtons = self.controllerShortcutPhysicalButtons;
+    self.controllerShortcutPhysicalButtons = savedPhysical;
+    base.isMouseMode = pad.isMouseMode;
+    base.lastMouseModeButtonFlags = pad.lastMouseModeButtonFlags;
+    base.menuGesture = pad.menuGesture;
+    // The display tick moves the pointer from the base controller in gamepad-mouse mode: it follows the pad that spoke last.
+    base.lastRightStickX = pad.lastRightStickX;
+    base.lastRightStickY = pad.lastRightStickY;
+}
+
+// The pad's player number, taken on its first send. NO when none is free.
+- (BOOL)assignPlayerForPad:(HIDPadSlot *)pad {
+    if (pad.player >= 0) return YES;
+    const int number = self.hidPadReserveHandler != nil ? self.hidPadReserveHandler(pad.memoryKey) : (int)[self.padSlots indexOfObject:pad];
+    if (number < 0 || number >= DS5_PAD_MAX) {
+        static _Atomic CFAbsoluteTime sLastWarn;
+        const CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+        if (now - atomic_load(&sLastWarn) >= 5.0) {
+            atomic_store(&sLastWarn, now);
+            Log(LOG_W, @"[controller-hid] no free player number for HID pad %@: all four are in use", pad.memoryKey);
+        }
+        return NO;
+    }
+    pad.player = number;
+    pad.controller.playerIndex = number;
+    return YES;
+}
+
+// The active mask for a packet about `slot`: every number in use, and the pad's own.
+- (unsigned)hidActiveMaskFor:(HIDPadSlot *)slot {
+    unsigned mask = 0;
+    if (self.hidActiveMaskProvider != nil) {
+        mask = self.hidActiveMaskProvider();
+    } else {
+        for (HIDPadSlot *other in self.padSlots) {
+            if (other.player >= 0) mask |= 1u << other.player;
+        }
+    }
+    if (slot != nil && slot.player >= 0) mask |= 1u << slot.player;
+    return ds5_pad_active_mask(mask);
+}
+
+// Stick settings as the GameController path applies them, so one pad behaves the same on either path.
+- (xbox_stick_shaping)xboxStickShapingForRightStick:(BOOL)right {
+    const CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (_xboxShapingReadAt == 0 || now - _xboxShapingReadAt >= 1.0) {
+        _xboxShapingReadAt = now;
+        const double deadzone = [SettingsClass controllerDeadzoneFor:self.host.uuid];
+        NSDictionary<NSString *, NSNumber *> *calibration = [SettingsClass controllerCalibrationFor:self.host.uuid];
+        for (int i = 0; i < 2; i++) {
+            NSString *prefix = i == 0 ? @"left" : @"right";
+            _xboxShaping[i].deadzone = (float)MIN(0.30, MAX(0.0, deadzone));
+            _xboxShaping[i].centre_x = calibration[[prefix stringByAppendingString:@"CenterX"]].floatValue;
+            _xboxShaping[i].centre_y = calibration[[prefix stringByAppendingString:@"CenterY"]].floatValue;
+            _xboxShaping[i].gain = calibration[[prefix stringByAppendingString:@"Gain"]].floatValue;
+        }
+    }
+    return _xboxShaping[right ? 1 : 0];
 }
 
 - (void)sendControllerEvent {
-    // No parsed report from a real HID pad yet (or the pad is gone): nothing to say. A packet here would
+    if (self.currentPad == nil) {
+        // Not inside a pad's callback (a setting changed, input resumed): say it for every pad that has spoken.
+        for (HIDPadSlot *slot in [self.padSlots copy]) {
+            if (!slot.reportSeen) continue;
+            [self runWithPadSlot:slot body:^{ [self sendControllerEvent]; }];
+        }
+        return;
+    }
+    HIDPadSlot *pad = self.currentPad;
+    // No parsed report from this pad yet (or the pad is gone): nothing to say. A packet here would
     // create a virtual pad on the host for a Mac that has none.
-    if (!ds5_hid_may_send(self.hidGamepadReportSeen)) return;
+    if (!ds5_hid_may_send(pad.reportSeen)) return;
+    if (![self assignPlayerForPad:pad]) return;
     uint64_t routing = [self evaluateControllerShortcuts];
     if (self.shouldSendInputEvents) {
         // Capture state
-        int playerIndex = self.controller.playerIndex;
+        int playerIndex = pad.player;
         int lastButtonFlags = self.controller.lastButtonFlags;
         uint32_t consumed = ControllerShortcutProtocolMask(ControllerShortcutRouteConsumed(routing));
         uint32_t replayed = ControllerShortcutProtocolMask(ControllerShortcutRouteReplay(routing));
@@ -958,9 +1114,24 @@ static short HIDVirtualKeyForTypedCharacter(UniChar character) {
         if (!inputCtx) {
             return;
         }
-        [self traceHIDControllerSend:"state" player:playerIndex mask:1];
+        const unsigned activeMask = [self hidActiveMaskFor:pad];
+        if (!pad.announced) {
+            // The host builds this pad's virtual pad from what it is told here: its real make, never the session's
+            // declared type (an Xbox pad is not a PlayStation pad because a DualSense is also connected).
+            const unsigned wireType = pad_wire_type((pad_family)pad.family, PAD_WIRE_UNKNOWN);
+            const uint32_t supportedButtons = A_FLAG | B_FLAG | X_FLAG | Y_FLAG | UP_FLAG | DOWN_FLAG | LEFT_FLAG | RIGHT_FLAG |
+                                              LB_FLAG | RB_FLAG | PLAY_FLAG | BACK_FLAG | LS_CLK_FLAG | RS_CLK_FLAG | SPECIAL_FLAG | MISC_FLAG;
+            const uint16_t capabilities = LI_CCAP_ANALOG_TRIGGERS | LI_CCAP_RUMBLE;
+            pad.announced = YES;
+            Log(LOG_I, @"[controller-send] hid arrival player=%d mask=0x%x type=%u capabilities=%u pad=%@", playerIndex, activeMask, wireType,
+                (unsigned)capabilities, pad.memoryKey);
+            HIDDispatchInput(self, inputCtx, ^{
+                LiSendControllerArrivalEventCtx(inputCtx, (uint8_t)playerIndex, (uint16_t)activeMask, (uint8_t)wireType, supportedButtons, capabilities);
+            });
+        }
+        [self traceHIDControllerSend:"state" player:playerIndex mask:(int)activeMask];
         HIDDispatchInput(self, inputCtx, ^{
-            LiSendMultiControllerEventCtx(inputCtx, playerIndex, 1, lastButtonFlags, lastLeftTrigger, lastRightTrigger, lastLeftStickX, lastLeftStickY, lastRightStickX, lastRightStickY);
+            LiSendMultiControllerEventCtx(inputCtx, playerIndex, activeMask, lastButtonFlags, lastLeftTrigger, lastRightTrigger, lastLeftStickX, lastLeftStickY, lastRightStickX, lastRightStickY);
         });
     }
 }
@@ -1607,6 +1778,8 @@ static unsigned short HIDPositionalKeyCode(unsigned short macKeyCode) {
 }
 
 - (NSInteger)controllerDriver {
+    // A stream decides once, at its start, who carries the pads that are not DualSense pads (see StreamViewController).
+    if (self.controllerDriverOverride >= 0) return self.controllerDriverOverride;
     NSInteger configured = [SettingsClass controllerDriverFor:self.host.uuid];
     // The HID driver has no DualSense parser: DualSense input comes from GameController and the raw HID bridge.
     if (configured == 0) {
@@ -1936,6 +2109,9 @@ typedef struct {
     BOOL haveAxis[XBOX_AXIS_COUNT];
     int lastAxis[XBOX_AXIS_COUNT];
     unsigned hatMask;
+    // Stick positions as reported, -1..1 about the declared centre (HID direction: down is positive): left X, left Y,
+    // right X, right Y. A stick is shaped from both of its axes together (XboxHIDLayout.h).
+    float stickUnit[4];
 } HIDXboxPadState;
 
 static HIDXboxPadState sHIDXboxPads[kHIDXboxPadCapacity];
@@ -2049,21 +2225,26 @@ static void HIDHandleXboxFamilyValue(HIDSupport *self, IOHIDDeviceRef device, IO
     int decoded = 0;
     switch (meaning.axis) {
         case XBOX_AXIS_LEFT_X:
-            decoded = xbox_stick_value(value, low, high, false);
-            self.controller.lastLeftStickX = (short)decoded;
-            break;
         case XBOX_AXIS_LEFT_Y:
-            decoded = xbox_stick_value(value, low, high, true);
-            self.controller.lastLeftStickY = (short)decoded;
-            break;
         case XBOX_AXIS_RIGHT_X:
-            decoded = xbox_stick_value(value, low, high, false);
-            self.controller.lastRightStickX = (short)decoded;
+        case XBOX_AXIS_RIGHT_Y: {
+            // Both axes of the stick are taken together: scaled about the true centre of the declared range, then a radial
+            // dead zone and the unit circle, the same shaping the GameController path applies (see XboxHIDLayout.h).
+            const int slot = meaning.axis == XBOX_AXIS_LEFT_X ? 0 : meaning.axis == XBOX_AXIS_LEFT_Y ? 1 : meaning.axis == XBOX_AXIS_RIGHT_X ? 2 : 3;
+            const BOOL right = slot >= 2;
+            pad->stickUnit[slot] = xbox_axis_unit(value, low, high);
+            const xbox_stick_out shaped =
+                xbox_stick_shape(pad->stickUnit[right ? 2 : 0], pad->stickUnit[right ? 3 : 1], [self xboxStickShapingForRightStick:right]);
+            if (right) {
+                self.controller.lastRightStickX = shaped.x;
+                self.controller.lastRightStickY = shaped.y;
+            } else {
+                self.controller.lastLeftStickX = shaped.x;
+                self.controller.lastLeftStickY = shaped.y;
+            }
+            decoded = (slot & 1) ? shaped.y : shaped.x;
             break;
-        case XBOX_AXIS_RIGHT_Y:
-            decoded = xbox_stick_value(value, low, high, true);
-            self.controller.lastRightStickY = (short)decoded;
-            break;
+        }
         case XBOX_AXIS_LEFT_TRIGGER:
             decoded = xbox_trigger_value(value, low, high);
             self.controller.lastLeftTrigger = (unsigned char)decoded;
@@ -2258,28 +2439,22 @@ void myHIDCallback(void* context, IOReturn result, void* sender, IOHIDValueRef v
     
     // Xbox and KingKong pads arrive as values. The layout is read from the descriptor (XboxHIDLayout.h); the first value
     // of a decoded control opens the send gate, which before #139 was set only by the PlayStation and Switch report parsers.
-    if (isXbox(device)) {
-        HIDHandleXboxFamilyValue(self, device, elem, usagePage, usage, intValue, NO);
-    } else if (isKingKong(device)) {
-        HIDHandleXboxFamilyValue(self, device, elem, usagePage, usage, intValue, YES);
-    }
-
-    if (self.controllerDriver == 0) {
-        [self sendControllerEvent];
-    }
+    // The value is that pad's: it runs with the controller and the player number of the pad it came from.
+    HIDPadSlot *slot = [self padSlotForDevice:device];
+    [self runWithPadSlot:slot body:^{
+        if (isXbox(device)) {
+            HIDHandleXboxFamilyValue(self, device, elem, usagePage, usage, intValue, NO);
+        } else if (isKingKong(device)) {
+            HIDHandleXboxFamilyValue(self, device, elem, usagePage, usage, intValue, YES);
+        }
+        if (slot != nil && self.controllerDriver == 0) {
+            [self sendControllerEvent];
+        }
+    }];
 }
 
-void myHIDReportCallback (
-                          void * _Nullable        context,
-                          IOReturn                result,
-                          void * _Nullable        sender,
-                          IOHIDReportType         type,
-                          uint32_t                reportID,
-                          uint8_t *               report,
-                          CFIndex                 reportLength) {
-    HIDSupport *self = (__bridge HIDSupport *)context;
-    
-    IOHIDDeviceRef device = (IOHIDDeviceRef)sender;
+static void HIDHandleReport(HIDSupport *self, IOHIDDeviceRef device, IOHIDReportType type, uint32_t reportID, uint8_t *report,
+                            CFIndex reportLength) {
     self.hidInputReportCount += 1;
     HIDLogFirstReport(device, reportID, report, reportLength);
     if (!isPlayStation(device) && !isNintendo(device)) {
@@ -2485,6 +2660,22 @@ void myHIDReportCallback (
     }
 }
 
+void myHIDReportCallback (
+                          void * _Nullable        context,
+                          IOReturn                result,
+                          void * _Nullable        sender,
+                          IOHIDReportType         type,
+                          uint32_t                reportID,
+                          uint8_t *               report,
+                          CFIndex                 reportLength) {
+    HIDSupport *self = (__bridge HIDSupport *)context;
+    IOHIDDeviceRef device = (IOHIDDeviceRef)sender;
+    // A report is that pad's: it runs with the controller and the player number of the pad it came from.
+    [self runWithPadSlot:[self padSlotForDevice:device] body:^{
+        HIDHandleReport(self, device, type, reportID, report, reportLength);
+    }];
+}
+
 void myHIDDeviceMatchingCallback(void * _Nullable        context,
                                 IOReturn                result,
                                 void * _Nullable        sender,
@@ -2495,6 +2686,7 @@ void myHIDDeviceMatchingCallback(void * _Nullable        context,
     HIDLogMatchedDevice(device);
     if (isXbox(device)) (void)HIDXboxPadStateFor(device, NO);
     else if (isKingKong(device)) (void)HIDXboxPadStateFor(device, YES);
+    (void)[self padSlotForDevice:device];
     [self rumbleSync];
 }
 
@@ -2507,39 +2699,33 @@ void myHIDDeviceRemovalCallback(void * _Nullable        context,
     Log(LOG_I, @"[hid-diag] removed vid=%@ pid=%@", HIDDeviceHexProperty(device, CFSTR(kIOHIDVendorIDKey)),
         HIDDeviceHexProperty(device, CFSTR(kIOHIDProductIDKey)));
     HIDXboxForgetDevice(device);
-    BOOL lastPadGone = NO;
     @synchronized(self) {
         if (self.hidGamepadDeviceCount > 0) self.hidGamepadDeviceCount -= 1;
-        lastPadGone = self.hidGamepadDeviceCount == 0;
     }
     [self.gamepadMenuTimer invalidate];
     self.gamepadMenuTimer = nil;
     self.gamepadMenuPressed = NO;
     self.controller.menuGesture = (ControllerMenuGesture){0};
-    if (self.controllerDriver == 0) {
-        self.controller.lastButtonFlags = 0;
-        self.controller.lastLeftTrigger = 0;
-        self.controller.lastRightTrigger = 0;
-        self.controller.lastLeftStickX = 0;
-        self.controller.lastLeftStickY = 0;
-        self.controller.lastRightStickX = 0;
-        self.controller.lastRightStickY = 0;
-        
-        if (lastPadGone && self.hidGamepadReportSeen) {
-            // The last HID pad is gone: free its virtual pad on the host (the packet with its bit cleared).
+    // The pad that went away frees its own number and its own virtual pad on the host; the others stay.
+    HIDPadSlot *gone = [self takePadSlotForDevice:device];
+    if (gone != nil) self.controller.lastRightStickX = self.controller.lastRightStickY = 0;  // a held stick must not keep moving the pointer
+    if (gone != nil && gone.player >= 0) {
+        const int player = gone.player;
+        if (self.hidPadReleaseHandler != nil) self.hidPadReleaseHandler(player);
+        if (self.controllerDriver == 0 && gone.announced) {
             PML_INPUT_STREAM_CONTEXT input = HIDInputContext(self);
             if (HIDValidateInputContext(input, "hid-pad-removed")) {
-                int player = self.controller.playerIndex;
-                [self traceHIDControllerSend:"removal" player:player mask:0];
+                const unsigned mask = [self hidActiveMaskFor:nil];
+                [self traceHIDControllerSend:"removal" player:player mask:(int)mask];
                 HIDDispatchInput(self, input, ^{
-                    LiSendMultiControllerEventCtx(input, player, 0, 0, 0, 0, 0, 0, 0, 0);
+                    LiSendMultiControllerEventCtx(input, player, mask, 0, 0, 0, 0, 0, 0, 0);
                 });
             }
-            self.hidGamepadReportSeen = NO;
-        } else {
-            [self sendControllerEvent];
         }
     }
+    BOOL anySpeaking = NO;
+    for (HIDPadSlot *slot in self.padSlots) anySpeaking = anySpeaking || slot.reportSeen;
+    if (!anySpeaking) self.hidGamepadReportSeen = NO;
 }
 
 
@@ -2574,14 +2760,21 @@ void myHIDDeviceRemovalCallback(void * _Nullable        context,
     PML_INPUT_STREAM_CONTEXT input = HIDInputContext(self);
     int heldMouseButtons = self.controller.lastMouseModeButtonFlags;
     if (input && self.shouldSendInputEvents) {
-        int player = self.controller.playerIndex;
+        // Mouse mode silences every pad, so each pad the host knows lets go of what it holds.
+        NSMutableArray<NSNumber *> *players = [NSMutableArray array];
+        if (active && ds5_hid_may_send(self.hidGamepadReportSeen)) {
+            for (HIDPadSlot *slot in self.padSlots) {
+                if (slot.reportSeen && slot.player >= 0 && slot.announced) [players addObject:@(slot.player)];
+            }
+        }
+        const unsigned activeMask = [self hidActiveMaskFor:self.currentPad];
         HIDDispatchInput(self, input, ^{
             if (heldMouseButtons & A_FLAG)
                 LiSendMouseButtonEventCtx(input, BUTTON_ACTION_RELEASE, BUTTON_LEFT);
             if (heldMouseButtons & B_FLAG)
                 LiSendMouseButtonEventCtx(input, BUTTON_ACTION_RELEASE, BUTTON_RIGHT);
-            if (active && ds5_hid_may_send(self.hidGamepadReportSeen))
-                LiSendMultiControllerEventCtx(input, player, 1, 0, 0, 0, 0, 0, 0, 0);
+            for (NSNumber *player in players)
+                LiSendMultiControllerEventCtx(input, player.shortValue, activeMask, 0, 0, 0, 0, 0, 0, 0);
         });
     }
     self.controller.isMouseMode = active;
