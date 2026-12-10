@@ -100,6 +100,7 @@ static xbox_descriptor_facts HIDXboxDescriptorFacts(IOHIDDeviceRef device) { ret
 @interface HIDSupport : NSObject
 @property(nonatomic, strong) FakeController *controller;
 @property(nonatomic, strong) HIDPadSlot *currentPad;
+@property(nonatomic) NSInteger controllerDriver;
 @property(atomic) BOOL hidGamepadReportSeen;
 @property(atomic) BOOL inputDiagnosticsEnabled;
 @property(nonatomic, copy) void (^hidTakesPadHandler)(void);
