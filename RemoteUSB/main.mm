@@ -11,8 +11,11 @@
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/select.h>
+#include <signal.h>
+#include <unistd.h>
 #include <dispatch/dispatch.h>
 
+#include <cerrno>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -668,7 +671,16 @@ private:
 volatile sig_atomic_t stopped = 0;
 void stop_signal(int) { stopped = 1; }
 
-int serve(const char *bus_id, const char *listen_host, uint16_t listen_port, bool detach) {
+// A detached helper runs as root, so the app (an ordinary user) cannot signal it.
+// It stops itself when the app deletes stop_path or when owner_pid is gone.
+bool owner_released(const char *stop_path, pid_t owner_pid) {
+  if (stop_path != nullptr && access(stop_path, F_OK) != 0 && errno == ENOENT)
+    return true;
+  return owner_pid > 0 && kill(owner_pid, 0) == -1 && errno == ESRCH;
+}
+
+int serve(const char *bus_id, const char *listen_host, uint16_t listen_port, bool detach,
+          const char *stop_path, pid_t owner_pid) {
   if (geteuid() != 0) {
     std::cout << "ERROR {\"error\":\"device_capture_requires_root\"}\n"
               << std::flush;
@@ -694,7 +706,8 @@ int serve(const char *bus_id, const char *listen_host, uint16_t listen_port, boo
   std::thread worker([&] { server.serve(); });
   std::string line;
   if (detach) {
-    while (!stopped) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    while (!stopped && !owner_released(stop_path, owner_pid))
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
   } else {
     while (!stopped) {
       fd_set set; FD_ZERO(&set); FD_SET(STDIN_FILENO, &set);
@@ -732,10 +745,19 @@ int main(int argc, char **argv) {
         }
       }
     bool detach = false;
-    for (int index = 4; index < argc; index++) if (std::string(argv[index]) == "--detach") detach = true;
-    return serve(argv[3], listen_host.c_str(), listen_port, detach);
+    const char *stop_path = nullptr;
+    pid_t owner_pid = 0;
+    for (int index = 4; index < argc; index++) {
+      std::string arg(argv[index]);
+      if (arg == "--detach") detach = true;
+      else if (arg == "--stop-when-missing" && index + 1 < argc) stop_path = argv[++index];
+      else if (arg == "--owner-pid" && index + 1 < argc)
+        owner_pid = (pid_t)std::strtol(argv[++index], nullptr, 10);
+    }
+    return serve(argv[3], listen_host.c_str(), listen_port, detach, stop_path, owner_pid);
   }
   std::fprintf(stderr, "usage: moonlight-usbd list --json | serve --bind "
-                       "<busid> [--listen host:port]\n");
+                       "<busid> [--listen host:port] [--detach "
+                       "[--stop-when-missing path] [--owner-pid pid]]\n");
   return 1;
 }
