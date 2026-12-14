@@ -1,33 +1,30 @@
-<?xml version="1.0" standalone="yes"?>
-<!-- sparkle-sign-warning:
+<?xml version="1.0" standalone="yes"?><!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
--->
-<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
     <channel>
         <title>MoonlightEnhanced</title>
         <item>
-            <title>2026.1210.20852</title>
-            <pubDate>Thu, 10 Dec 2026 10:23:11 +0800</pubDate>
+            <title>2026.1214.74432</title>
+            <pubDate>Mon, 14 Dec 2026 16:14:27 +0800</pubDate>
             <sparkle:channel>beta</sparkle:channel>
-            <sparkle:version>1759</sparkle:version>
-            <sparkle:shortVersionString>2026.1210.20852</sparkle:shortVersionString>
+            <sparkle:version>1765</sparkle:version>
+            <sparkle:shortVersionString>2026.1214.74432</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
-            <description sparkle:format="markdown"><![CDATA[本版修复 Xbox 手柄在 HID 驱动下的摇杆与识别问题。
-This build fixes the stick and identification problems of Xbox controllers under the HID driver.
+            <description sparkle:format="markdown"><![CDATA[## Moonlight for macOS Enhanced v2026.1214.74432
+
+本版修复 USB 转发在输入管理员密码后闪退的问题。
+This build fixes Moonlight quitting right after the administrator password is entered for USB forwarding.
 
 ## 修复 | Fixes
 
-- 修复 Xbox 手柄摇杆静止时漂移、行程不是正圆（[#139](https://github.com/skyhua0224/moonlight-macos-enhanced/issues/139)）。
-  Fixed the sticks of an Xbox controller drifting at rest and not covering a full circle ([#139](https://github.com/skyhua0224/moonlight-macos-enhanced/issues/139)).
-- 修复 Xbox 与 DualSense 同时连接时，两只手柄在主机上共用一个手柄（[#139](https://github.com/skyhua0224/moonlight-macos-enhanced/issues/139)）。
-  Fixed an Xbox controller and a DualSense sharing one controller on the host when both are connected ([#139](https://github.com/skyhua0224/moonlight-macos-enhanced/issues/139)).
-- 修复 Xbox 手柄被识别为 DualSense（[#139](https://github.com/skyhua0224/moonlight-macos-enhanced/issues/139)）。
-  Fixed an Xbox controller being identified as a DualSense ([#139](https://github.com/skyhua0224/moonlight-macos-enhanced/issues/139)).
-- 串流开始后再连接 DualSense，不再影响已连接的其他手柄（[#139](https://github.com/skyhua0224/moonlight-macos-enhanced/issues/139)）。
-  Connecting a DualSense after a stream has started no longer affects the other connected controllers ([#139](https://github.com/skyhua0224/moonlight-macos-enhanced/issues/139)).
+- 修复选择 USB 设备转发、输入管理员密码后应用闪退（[#153](https://github.com/skyhua0224/moonlight-macos-enhanced/issues/153)）。
+  Fixed the app quitting after a USB device is chosen for forwarding and the administrator password is entered ([#153](https://github.com/skyhua0224/moonlight-macos-enhanced/issues/153)).
+- 停止 USB 转发或连接失败后，设备会被正确释放，不再一直被占用。
+  Stopping USB forwarding, or a failed connection, now releases the device instead of leaving it held.
 ]]></description>
-            <enclosure url="https://github.com/skyhua0224/moonlight-macos-enhanced/releases/download/v2026.1210.20852/Moonlight-macOS-Enhanced-universal.dmg" length="12160832" type="application/octet-stream" sparkle:edSignature="OF0XMuI01Eh61N8XNw2qedGybgHWKBt62HHa8XLXaEWzUHPeLbYjxj2tIPhO3J2QNzz/Anv/Zi2fEfhOP9cwAw=="/>
+            <enclosure url="https://github.com/skyhua0224/moonlight-macos-enhanced/releases/download/v2026.1214.74432/Moonlight-macOS-Enhanced-universal.dmg" length="12162174" type="application/octet-stream" sparkle:edSignature="GkPlNQLXi47zKLBUYrFT5tcnePxLUTNtJ9LiHm5gszFFKKUnIfqQ6wvU9oPNrqxwvv5qmqUWrxsk+ESITZJRBw=="></enclosure>
         </item>
+    
         <item>
             <title>1.3.9</title>
             <pubDate>Mon, 23 Nov 2026 18:45:45 +0800</pubDate>
@@ -145,11 +142,10 @@ Computer names and addresses in the screenshots are examples; game covers belong
 **第 4 步 · 输入监控**：应用提示时，在 `系统设置 → 隐私与安全性 → 输入监控` 中打开开关，以启用 CoreHID。
 **Step 4 · Input Monitoring**: when the app asks, switch on `System Settings → Privacy & Security → Input Monitoring` to enable CoreHID.
 ]]></description>
-            <enclosure url="https://github.com/skyhua0224/moonlight-macos-enhanced/releases/download/v1.3.9/Moonlight-macOS-Enhanced-universal.dmg" length="12035127" type="application/octet-stream" sparkle:edSignature="3FOrawouWEXSj8LmSbyZ9J1xe5+Mz0FVdtDeeN18NcWlU5gbd4YcovnnpbmOrr1R+48OaE8uLkCKF/0DJNgvAw=="/>
+            <enclosure url="https://github.com/skyhua0224/moonlight-macos-enhanced/releases/download/v1.3.9/Moonlight-macOS-Enhanced-universal.dmg" length="12035127" type="application/octet-stream" sparkle:edSignature="3FOrawouWEXSj8LmSbyZ9J1xe5+Mz0FVdtDeeN18NcWlU5gbd4YcovnnpbmOrr1R+48OaE8uLkCKF/0DJNgvAw=="></enclosure>
         </item>
     </channel>
-</rss>
-<!-- sparkle-signatures:
-edSignature: IL5lOMqH3DnDUSxX8tt6mQTIhjLJ5Z0T00AYc0Qfi2w8NxBmQwbgVkEFdTg04SXaGK2XImhjgiQC5+3Pf2tGCw==
-length: 18140
+</rss><!-- sparkle-signatures:
+edSignature: Tzy6CjF/j+9bbYESOZPOKbDfwpKbpXo+LnqDD19EPSr8/Y426kMscflEPO1IBY+nerquMc4Y8A90cWG0jzB8Ag==
+length: 17500
 -->
