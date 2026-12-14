@@ -703,7 +703,8 @@ int serve(const char *bus_id, const char *listen_host, uint16_t listen_port, boo
   std::signal(SIGTERM, stop_signal);
   std::signal(SIGINT, stop_signal);
   std::cout << "READY " << actual_port << '\n' << std::flush;
-  std::thread worker([&] { server.serve(); });
+  std::atomic_bool worker_done = false;
+  std::thread worker([&] { server.serve(); worker_done.store(true); });
   std::string line;
   if (detach) {
     while (!stopped && !owner_released(stop_path, owner_pid))
@@ -717,6 +718,21 @@ int serve(const char *bus_id, const char *listen_host, uint16_t listen_port, boo
     }
   }
   server.stop();
+  // A synchronous ReadPipe (e.g. an idle interrupt endpoint) can keep the worker
+  // blocked after the sockets close; abort the pipes so it returns.
+  for (size_t index = 0; index < context->interface_count; index++) {
+    IOUSBInterfaceInterface **interface = context->interfaces[index];
+    UInt8 endpoints = 0;
+    if (interface == nullptr || (*interface)->GetNumEndpoints(interface, &endpoints) != kIOReturnSuccess)
+      continue;
+    for (UInt8 pipe = 1; pipe <= endpoints; pipe++) (void)(*interface)->AbortPipe(interface, pipe);
+  }
+  for (int waited = 0; !worker_done.load() && waited < 30; waited++)
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  if (!worker_done.load()) {
+    // Still stuck: exit anyway, the kernel drops the device claim with the process.
+    std::_Exit(0);
+  }
   if (worker.joinable())
     worker.join();
   release_context(context);

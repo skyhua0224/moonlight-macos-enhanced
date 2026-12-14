@@ -253,6 +253,9 @@ static id MLRemoteUSBJSONObjectFromData(NSData *data, NSError **errorOut) {
     }
 
     dispatch_async(self.workerQueue, ^{
+        // Retire the old tunnel first, so its late failure cannot stop the exporter started below.
+        [self.tunnel stop];
+        self.tunnel = nil;
         [self stopExporterLocked];
         self.state = MLRemoteUSBForwardingStateStartingHelper;
         self.error = nil;
