@@ -3,12 +3,14 @@
 
 #import "../Utility/Logger.h"
 
+#import <errno.h>
 #import <signal.h>
 #import <unistd.h>
 
 static NSString * const MLRemoteUSBErrorDomain = @"com.skyhua.moonlight.remote-usb";
 static const NSUInteger kMLRemoteUSBMaxLineBytes = 4096;
 static const NSTimeInterval kMLRemoteUSBStartupTimeout = 12.0;
+static const NSTimeInterval kMLRemoteUSBStopTimeout = 3.0;
 
 static NSError *MLRemoteUSBError(NSInteger code, NSString *message) {
     return [NSError errorWithDomain:MLRemoteUSBErrorDomain
@@ -251,6 +253,9 @@ static id MLRemoteUSBJSONObjectFromData(NSData *data, NSError **errorOut) {
     }
 
     dispatch_async(self.workerQueue, ^{
+        // Retire the old tunnel first, so its late failure cannot stop the exporter started below.
+        [self.tunnel stop];
+        self.tunnel = nil;
         [self stopExporterLocked];
         self.state = MLRemoteUSBForwardingStateStartingHelper;
         self.error = nil;
@@ -317,8 +322,10 @@ static id MLRemoteUSBJSONObjectFromData(NSData *data, NSError **errorOut) {
     NSString *readyFile = [NSTemporaryDirectory() stringByAppendingPathComponent:
         [NSString stringWithFormat:@"moonlight-usbd-%@.ready", NSUUID.UUID.UUIDString]];
     self.elevatedReadyFile = readyFile;
-    NSString *command = [NSString stringWithFormat:@"nohup %@ serve --bind %@ --listen 127.0.0.1:0 --detach > %@ 2>&1 < /dev/null & echo $!",
-                         shellQuote(helperPath), shellQuote(device.busID), shellQuote(readyFile)];
+    // The helper runs as root, so this process cannot signal it. It exits on its own once the
+    // ready file is deleted (stopExporterLocked) or this process is gone.
+    NSString *command = [NSString stringWithFormat:@"nohup %@ serve --bind %@ --listen 127.0.0.1:0 --detach --stop-when-missing %@ --owner-pid %d > %@ 2>&1 < /dev/null & echo $!",
+                         shellQuote(helperPath), shellQuote(device.busID), shellQuote(readyFile), (int)getpid(), shellQuote(readyFile)];
     NSString *appleCommand = [command stringByReplacingOccurrencesOfString:@"\\" withString:@"\\\\"];
     appleCommand = [appleCommand stringByReplacingOccurrencesOfString:@"\"" withString:@"\\\""];
     NSString *source = [NSString stringWithFormat:@"do shell script \"%@\" with administrator privileges", appleCommand];
@@ -339,11 +346,12 @@ static id MLRemoteUSBJSONObjectFromData(NSData *data, NSError **errorOut) {
     NSInteger port = 0;
     while ([deadline timeIntervalSinceNow] > 0) {
         NSString *line = [NSString stringWithContentsOfFile:readyFile encoding:NSUTF8StringEncoding error:NULL];
-        NSTextCheckingResult *match = [ready firstMatchInString:[line stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]
-                                                        options:0 range:NSMakeRange(0, line.length)];
+        // The helper writes "READY <port>\n"; match against the trimmed text with its own length,
+        // since a range taken from the untrimmed line runs past the end and raises NSRangeException.
+        NSString *text = [line ?: @"" stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        NSTextCheckingResult *match = [ready firstMatchInString:text options:0 range:NSMakeRange(0, text.length)];
         if (match != nil) {
-            NSString *text = [line stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-            port = [[[text substringWithRange:[match rangeAtIndex:1]] description] integerValue];
+            port = [[text substringWithRange:[match rangeAtIndex:1]] integerValue];
             break;
         }
         [NSThread sleepForTimeInterval:0.1];
@@ -379,22 +387,35 @@ static id MLRemoteUSBJSONObjectFromData(NSData *data, NSError **errorOut) {
     return data;
 }
 
-- (void)stopExporterLocked {
+- (BOOL)stopExporterLocked {
     NSTask *task = self.exporter;
     self.exporter = nil;
     self.exporterInput = nil;
     self.localPort = 0;
-    if (self.elevatedPID > 0) {
-        (void)kill(self.elevatedPID, SIGTERM);
-        self.elevatedPID = 0;
-    }
+    BOOL stopped = YES;
     if (self.elevatedReadyFile.length > 0) {
+        // Deleting the ready file is the stop request for the root helper.
         [[NSFileManager defaultManager] removeItemAtPath:self.elevatedReadyFile error:NULL];
         self.elevatedReadyFile = nil;
     }
-    if (task == nil) return;
+    if (self.elevatedPID > 0) {
+        (void)kill(self.elevatedPID, SIGTERM);
+        NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:kMLRemoteUSBStopTimeout];
+        while (!(kill(self.elevatedPID, 0) == -1 && errno == ESRCH) && [deadline timeIntervalSinceNow] > 0) {
+            [NSThread sleepForTimeInterval:0.1];
+        }
+        if (kill(self.elevatedPID, 0) == -1 && errno == ESRCH) {
+            self.elevatedPID = 0;
+        } else {
+            // Keep the pid: the helper still holds the device and the caller must report it.
+            stopped = NO;
+            self.error = MLRemoteUSBError(9, @"The USB/IP helper did not stop and may still hold the device");
+        }
+    }
+    if (task == nil) return stopped;
     if (task.running) [task terminate];
     [task waitUntilExit];
+    return stopped;
 }
 
 - (void)startForwardingForDevice:(MLRemoteUSBDevice *)device
@@ -422,6 +443,12 @@ static id MLRemoteUSBJSONObjectFromData(NSData *data, NSError **errorOut) {
                 if (tunnelError != nil) {
                     self.error = tunnelError;
                     self.state = MLRemoteUSBForwardingStateFailed;
+                    // Release the device: without a tunnel nobody can use the exporter.
+                    dispatch_async(self.workerQueue, ^{
+                        if (self.tunnel != tunnel) return;
+                        self.tunnel = nil;
+                        [self stopExporterLocked];
+                    });
                 }
                 completion(tunnelError);
             }];
@@ -434,8 +461,7 @@ static id MLRemoteUSBJSONObjectFromData(NSData *data, NSError **errorOut) {
         self.state = MLRemoteUSBForwardingStateStopping;
         [self.tunnel stop];
         self.tunnel = nil;
-        [self stopExporterLocked];
-        self.state = MLRemoteUSBForwardingStateIdle;
+        self.state = [self stopExporterLocked] ? MLRemoteUSBForwardingStateIdle : MLRemoteUSBForwardingStateFailed;
     });
 }
 
