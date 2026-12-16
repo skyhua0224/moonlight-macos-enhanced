@@ -2373,6 +2373,9 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
     }
 
     [self.hidSupport flagsChanged:event];
+    if ((relevantModifiers & NSEventModifierFlagCommand) == 0) {
+        self.commandModifierHeldForPointer = NO;
+    }
 
     StreamShortcut *releaseShortcut = [self streamShortcutForAction:MLShortcutActionReleaseMouseCapture];
     NSEventModifierFlags relevantMods = relevantModifiers;
@@ -2692,6 +2695,13 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
         return NO;
     }
 
+    // Command already went to the host for a click or scroll: further Command
+    // edges in that hold (the release, or the other Command key) go straight to
+    // HIDSupport, so each recorded press is also released there.
+    if (self.commandModifierHeldForPointer) {
+        return NO;
+    }
+
     BOOL isCommandKeyEvent = (event.keyCode == kVK_Command || event.keyCode == kVK_RightCommand);
     NSEventModifierFlags relevantModifiers = MLRelevantShortcutModifiers(event.modifierFlags);
     if (!isCommandKeyEvent || relevantModifiers != NSEventModifierFlagCommand) {
@@ -2729,13 +2739,18 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
 // switches workspaces on Linux tiling desktops, Win+scroll zooms with the
 // Windows Magnifier. Pointer events carry no modifiers to the host, so send the
 // held Command now, before the pointer event, exactly as an undeferred Command
-// edge would go (Win in standard key order). Its release then takes the plain
-// modifier path, and no standalone Win tap is sent.
+// edge would go (Win in standard key order). Until Command is fully up, its
+// edges then take the plain modifier path, and no standalone Win tap is sent.
 - (void)forwardDeferredCommandModifierForPointerEvent:(NSEvent *)event reason:(NSString *)reason {
     if (!self.deferredCommandModifierPendingForShortcutTranslation) {
         return;
     }
     if ((MLRelevantShortcutModifiers(event.modifierFlags) & NSEventModifierFlagCommand) == 0) {
+        return;
+    }
+    if (!self.hidSupport.shouldSendInputEvents) {
+        // Nothing reaches the host yet (for example the click that captures the
+        // pointer). Keep the deferral for the next pointer event.
         return;
     }
 
@@ -2751,6 +2766,7 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
     Log(LOG_I, @"[diag] deferred command forwarded as held for pointer: reason=%@ event=%@",
         reason ?: @"(nil)",
         MLDisconnectEventSummary(event));
+    self.commandModifierHeldForPointer = YES;
     [self.hidSupport flagsChanged:commandEvent];
 }
 

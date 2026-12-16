@@ -503,6 +503,7 @@ static const NSTimeInterval MLStatsOverlayRefreshIntervalSec = 0.5;
 @property (nonatomic) BOOL deferredCommandModifierForwardedAsHeld;
 @property (nonatomic) NSUInteger deferredCommandModifierDispatchToken;
 @property (nonatomic, strong) NSEvent *deferredCommandModifierEvent;
+@property (nonatomic) BOOL commandModifierHeldForPointer;
 
 @property (nonatomic) BOOL savedPresentationOptionsValid;
 @property (nonatomic) NSApplicationPresentationOptions savedPresentationOptions;

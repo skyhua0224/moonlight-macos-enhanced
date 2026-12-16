@@ -6,19 +6,25 @@ The stream controller keeps a bare Command edge from the host until the next key
 this fix Command+click, Command+drag and Command+scroll reached the host without Win: Win+drag (move a window) and
 Win+scroll (switch workspaces) on Linux tiling desktops, and Win+scroll in the Windows Magnifier, did nothing.
 
-Runs the production forwardDeferredCommandModifierForPointerEvent: (extracted from
-StreamViewController+MouseCapture.m) and the production HIDSupport modifier methods (from HIDSupport.m) against a
-recorder that stands in for LiSendKeyboardEventCtx. Needs clang and AppKit (macOS):
+Runs the production controller methods (flagsChanged:, shouldDeferCommandModifierForShortcutHandlingWithEvent:,
+resolveDeferredCommandModifierWithoutRemoteTapWithReason:event: and forwardDeferredCommandModifierForPointerEvent:
+from StreamViewController+MouseCapture.m) and the production HIDSupport modifier methods (from HIDSupport.m) against
+a recorder that stands in for LiSendKeyboardEventCtx. Needs clang and AppKit (macOS):
 
     python3 tests/command-pointer/run.py
 
 Cases:
-  click         left Command held, a click: Win goes down before the click, and up with the Command release.
-  right-command right Command held, a scroll: RightWin.
-  twice         two pointer events in one hold: Win goes down once.
-  no-flag       a pointer event that no longer carries Command: nothing is sent, the deferral stays.
-  resolved      Command already used by a key chord: a later pointer event sends nothing more.
-  standalone    a bare press and release with no pointer event is left to the existing standalone path.
+  click          left Command held, a click: Win goes down before the click, and up with the Command release.
+  right-command  right Command held, a scroll: RightWin.
+  twice          two pointer events in one hold: Win goes down once.
+  no-flag        a pointer event that no longer carries Command: nothing is sent; the release is a standalone tap.
+  key-first      Command already used by a key chord: a later pointer event sends nothing more.
+  standalone     a bare press and release with no pointer event is still a standalone tap.
+  input-off      a click while input is off (the click that captures the pointer) keeps the deferral; the next
+                 click forwards Command once.
+  roll           left Command held and forwarded, then right Command pressed and left released first: both
+                 releases reach HIDSupport, nothing stays held, and the next bare tap is deferred again.
+  windows-order  Command is the held LeftAlt in Windows key order: never deferred, so nothing to forward.
 """
 from pathlib import Path
 import subprocess
@@ -67,7 +73,12 @@ hid_methods = '\n'.join(extract(hid, s) for s in (
     '- (void)flagsChanged:',
 ))
 relevant = extract(internal, 'static inline NSEventModifierFlags MLRelevantShortcutModifiers(')
-forward = extract(capture, '- (void)forwardDeferredCommandModifierForPointerEvent:')
+controller = '\n'.join(extract(capture, s) for s in (
+    '- (void)flagsChanged:(NSEvent *)event {',
+    '- (BOOL)shouldDeferCommandModifierForShortcutHandlingWithEvent:',
+    '- (void)resolveDeferredCommandModifierWithoutRemoteTapWithReason:',
+    '- (void)forwardDeferredCommandModifierForPointerEvent:',
+))
 
 program = r'''#import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
@@ -81,6 +92,8 @@ enum { KeyboardCompatibilityModeStandard = 0, KeyboardCompatibilityModeCommandTo
 typedef id PML_INPUT_STREAM_CONTEXT;
 typedef int KeyboardCompatibilityMode;
 static NSMutableArray<NSString *> *packets;
+static NSString *MLShortcutActionReleaseMouseCapture = @"releaseMouseCapture";
+static int settingsMode;
 #define HIDInputContext(support) (support)
 #define HIDDispatchInput(support, ctx, block) (block)()
 #define Log(...) ((void)0)
@@ -92,6 +105,35 @@ static void LiSendKeyboardEventCtx(PML_INPUT_STREAM_CONTEXT input, short key, ch
 
 ''' + relevant + '\n' + statics + r'''
 
+@interface SettingsClass : NSObject
++ (int)keyboardCompatibilityModeFor:(NSString *)key;
+@end
+@implementation SettingsClass
++ (int)keyboardCompatibilityModeFor:(NSString *)key { return settingsMode; }
+@end
+@interface CapsLockKeyEvent : NSObject
++ (NSEvent *)keyPressFrom:(NSEvent *)e;
+@end
+@implementation CapsLockKeyEvent
++ (NSEvent *)keyPressFrom:(NSEvent *)e { return nil; }
+@end
+@interface StreamShortcut : NSObject
+@property BOOL modifierOnly;
+@property NSEventModifierFlags modifierFlags;
+@end
+@implementation StreamShortcut
+@end
+@interface FakeHost : NSObject
+@property NSString *uuid;
+@end
+@implementation FakeHost
+@end
+@interface FakeApp : NSObject
+@property FakeHost *host;
+@end
+@implementation FakeApp
+@end
+
 @interface FakeHID : NSObject
 @property BOOL shouldSendInputEvents;
 @property NSUInteger keyboardPhysicalModifierSourceMask;
@@ -101,33 +143,43 @@ static void LiSendKeyboardEventCtx(PML_INPUT_STREAM_CONTEXT input, short key, ch
 @end
 @implementation FakeHID
 - (KeyboardCompatibilityMode)keyboardCompatibilityMode { return self.mode; }
+- (void)noteKeyboardCommandEdgeForEvent:(NSEvent *)event {}
+- (void)releaseAllModifierKeys {}
+- (void)endDeferredShortcutTranslationCommandHoldForKeyCode:(unsigned short)keyCode {
+    [packets addObject:[NSString stringWithFormat:@"END %02X", keyCode]];
+}
+- (void)sendSyntheticRemoteModifierTapForKeyCode:(unsigned short)keyCode
+         preferShortcutTranslationCommandMapping:(BOOL)prefer {
+    [packets addObject:[NSString stringWithFormat:@"TAP %02X", keyCode]];
+}
 ''' + hid_methods + r'''
 @end
 
-// The controller state the method reads and writes, with the production method.
 @interface TestStream : NSObject
 @property FakeHID *hidSupport;
+@property FakeApp *app;
 @property BOOL deferredCommandModifierPendingForShortcutTranslation;
 @property BOOL deferredCommandModifierForwardedAsHeld;
 @property NSUInteger deferredCommandModifierDispatchToken;
 @property NSEvent *deferredCommandModifierEvent;
+@property BOOL commandModifierHeldForPointer;
+@property BOOL capsLockStateKnown;
+@property BOOL capsLockLastState;
+@property NSUInteger pendingOptionUncaptureToken;
+@property uint64_t lastOptionUncaptureAtMs;
+- (void)flagsChanged:(NSEvent *)event;
+- (void)forwardDeferredCommandModifierForPointerEvent:(NSEvent *)event reason:(NSString *)reason;
+- (void)resolveDeferredCommandModifierWithoutRemoteTapWithReason:(NSString *)reason event:(NSEvent *)event;
 @end
 @implementation TestStream
-''' + forward + r'''
-// What flagsChanged does with a bare Command press (deferred) and with its release once nothing is pending.
-- (void)commandDown:(NSEvent *)e {
-    self.deferredCommandModifierPendingForShortcutTranslation = YES;
-    self.deferredCommandModifierEvent = e;
-}
-- (BOOL)commandUp:(NSEvent *)e {
-    if (self.deferredCommandModifierPendingForShortcutTranslation) {
-        self.deferredCommandModifierPendingForShortcutTranslation = NO;
-        self.deferredCommandModifierEvent = nil;
-        return NO;  // left to the standalone path
-    }
-    [self.hidSupport flagsChanged:e];
-    return YES;
-}
+- (void)routeFlagsChangedToInputMethod:(NSEvent *)event {}
+- (BOOL)usesDirectCapsLock { return NO; }
+- (BOOL)onKeyboardEquivalent:(NSEvent *)event { return YES; }
+- (StreamShortcut *)streamShortcutForAction:(NSString *)action { return nil; }
+- (uint64_t)nowMs { return 0; }
+- (void)suppressConnectionWarningsForSeconds:(double)seconds reason:(NSString *)reason {}
+- (void)uncaptureMouseWithCode:(NSString *)code reason:(NSString *)reason {}
+''' + controller + r'''
 @end
 
 static NSEvent *flagsEvent(unsigned short key, NSEventModifierFlags flags) {
@@ -154,63 +206,106 @@ static void expect(const char *name, BOOL ok, NSArray<NSString *> *want) {
     packets = [NSMutableArray array];
 }
 
-static TestStream *stream(void) {
+static TestStream *stream(int mode) {
+    settingsMode = mode;
     TestStream *c = [TestStream new];
     c.hidSupport = [FakeHID new];
     c.hidSupport.shouldSendInputEvents = YES;
+    c.hidSupport.mode = mode;
+    c.app = [FakeApp new];
+    c.app.host = [FakeHost new];
+    c.app.host.uuid = @"host";
     return c;
 }
 
 int main(void) { @autoreleasepool {
     packets = [NSMutableArray array];
     const NSEventModifierFlags cmd = NSEventModifierFlagCommand;
-    const NSEventModifierFlags leftCmd = cmd | NX_DEVICELCMDKEYMASK;
-    const NSEventModifierFlags rightCmd = cmd | NX_DEVICERCMDKEYMASK;
+    const NSEventModifierFlags L = cmd | NX_DEVICELCMDKEYMASK;
+    const NSEventModifierFlags R = cmd | NX_DEVICERCMDKEYMASK;
+    const NSEventModifierFlags LR = cmd | NX_DEVICELCMDKEYMASK | NX_DEVICERCMDKEYMASK;
+    const int standard = KeyboardCompatibilityModeStandard;
 
     {
-        TestStream *c = stream();
-        [c commandDown:flagsEvent(kVK_Command, leftCmd)];
-        [c forwardDeferredCommandModifierForPointerEvent:click(leftCmd) reason:@"left-down"];
-        BOOL resolved = !c.deferredCommandModifierPendingForShortcutTranslation && c.deferredCommandModifierEvent == nil;
-        BOOL normalRelease = [c commandUp:flagsEvent(kVK_Command, 0)];
+        TestStream *c = stream(standard);
+        [c flagsChanged:flagsEvent(kVK_Command, L)];
+        [c forwardDeferredCommandModifierForPointerEvent:click(L) reason:@"left-down"];
+        [c flagsChanged:flagsEvent(kVK_Command, 0)];
         expect("click: Win down before the click, up with the Command release",
-               resolved && normalRelease && c.hidSupport.keyboardRemoteModifierMask == 0,
+               c.hidSupport.keyboardRemoteModifierMask == 0 && !c.commandModifierHeldForPointer,
                @[@"DOWN 5B mod=08", @"UP   5B mod=00"]);
     }
     {
-        TestStream *c = stream();
-        [c commandDown:flagsEvent(kVK_RightCommand, rightCmd)];
-        [c forwardDeferredCommandModifierForPointerEvent:click(rightCmd) reason:@"scroll"];
-        [c commandUp:flagsEvent(kVK_RightCommand, 0)];
+        TestStream *c = stream(standard);
+        [c flagsChanged:flagsEvent(kVK_RightCommand, R)];
+        [c forwardDeferredCommandModifierForPointerEvent:click(R) reason:@"scroll"];
+        [c flagsChanged:flagsEvent(kVK_RightCommand, 0)];
         expect("right-command: RightWin", YES, @[@"DOWN 5C mod=08", @"UP   5C mod=00"]);
     }
     {
-        TestStream *c = stream();
-        [c commandDown:flagsEvent(kVK_Command, leftCmd)];
-        [c forwardDeferredCommandModifierForPointerEvent:click(leftCmd) reason:@"scroll"];
-        [c forwardDeferredCommandModifierForPointerEvent:click(leftCmd) reason:@"scroll"];
-        [c commandUp:flagsEvent(kVK_Command, 0)];
+        TestStream *c = stream(standard);
+        [c flagsChanged:flagsEvent(kVK_Command, L)];
+        [c forwardDeferredCommandModifierForPointerEvent:click(L) reason:@"scroll"];
+        [c forwardDeferredCommandModifierForPointerEvent:click(L) reason:@"scroll"];
+        [c flagsChanged:flagsEvent(kVK_Command, 0)];
         expect("twice: Win goes down once per hold", YES, @[@"DOWN 5B mod=08", @"UP   5B mod=00"]);
     }
     {
-        TestStream *c = stream();
-        [c commandDown:flagsEvent(kVK_Command, leftCmd)];
+        TestStream *c = stream(standard);
+        [c flagsChanged:flagsEvent(kVK_Command, L)];
         [c forwardDeferredCommandModifierForPointerEvent:click(0) reason:@"left-down"];
-        expect("no-flag: nothing sent, still deferred", c.deferredCommandModifierPendingForShortcutTranslation, @[]);
+        BOOL stillDeferred = c.deferredCommandModifierPendingForShortcutTranslation;
+        [c flagsChanged:flagsEvent(kVK_Command, 0)];
+        expect("no-flag: nothing forwarded, the release is a standalone tap", stillDeferred, @[@"TAP 37"]);
     }
     {
-        TestStream *c = stream();
-        [c commandDown:flagsEvent(kVK_Command, leftCmd)];
-        c.deferredCommandModifierPendingForShortcutTranslation = NO;  // a key chord resolved it
-        c.deferredCommandModifierEvent = nil;
-        [c forwardDeferredCommandModifierForPointerEvent:click(leftCmd) reason:@"left-down"];
-        expect("resolved: a pointer event after a key chord sends nothing more", YES, @[]);
+        TestStream *c = stream(standard);
+        [c flagsChanged:flagsEvent(kVK_Command, L)];
+        [c resolveDeferredCommandModifierWithoutRemoteTapWithReason:@"plain-keydown" event:flagsEvent(kVK_ANSI_A, L)];
+        [c forwardDeferredCommandModifierForPointerEvent:click(L) reason:@"left-down"];
+        [c flagsChanged:flagsEvent(kVK_Command, 0)];
+        expect("key-first: a pointer event after a key chord sends nothing more", YES, @[]);
     }
     {
-        TestStream *c = stream();
-        [c commandDown:flagsEvent(kVK_Command, leftCmd)];
-        BOOL normalRelease = [c commandUp:flagsEvent(kVK_Command, 0)];
-        expect("standalone: a bare tap is left to the standalone path", !normalRelease, @[]);
+        TestStream *c = stream(standard);
+        [c flagsChanged:flagsEvent(kVK_Command, L)];
+        [c flagsChanged:flagsEvent(kVK_Command, 0)];
+        expect("standalone: a bare tap is still a standalone tap", YES, @[@"TAP 37"]);
+    }
+    {
+        TestStream *c = stream(standard);
+        c.hidSupport.shouldSendInputEvents = NO;
+        [c flagsChanged:flagsEvent(kVK_Command, L)];
+        [c forwardDeferredCommandModifierForPointerEvent:click(L) reason:@"left-down"];
+        BOOL kept = c.deferredCommandModifierPendingForShortcutTranslation && !c.commandModifierHeldForPointer;
+        c.hidSupport.shouldSendInputEvents = YES;
+        [c forwardDeferredCommandModifierForPointerEvent:click(L) reason:@"left-down"];
+        [c flagsChanged:flagsEvent(kVK_Command, 0)];
+        expect("input-off: the deferral survives a click with input off and forwards on the next click",
+               kept && c.hidSupport.keyboardRemoteModifierMask == 0, @[@"DOWN 5B mod=08", @"UP   5B mod=00"]);
+    }
+    {
+        TestStream *c = stream(standard);
+        [c flagsChanged:flagsEvent(kVK_Command, L)];
+        [c forwardDeferredCommandModifierForPointerEvent:click(L) reason:@"left-down"];
+        [c flagsChanged:flagsEvent(kVK_RightCommand, LR)];
+        [c flagsChanged:flagsEvent(kVK_Command, R)];
+        [c flagsChanged:flagsEvent(kVK_RightCommand, 0)];
+        BOOL clear = c.hidSupport.keyboardRemoteModifierMask == 0 && c.hidSupport.keyboardPhysicalModifierSourceMask == 0 &&
+                     !c.commandModifierHeldForPointer && !c.deferredCommandModifierPendingForShortcutTranslation;
+        expect("roll: both Command releases reach the host and nothing stays held", clear,
+               @[@"DOWN 5B mod=08", @"DOWN 5C mod=08", @"UP   5B mod=08", @"UP   5C mod=00"]);
+        [c flagsChanged:flagsEvent(kVK_Command, L)];
+        [c flagsChanged:flagsEvent(kVK_Command, 0)];
+        expect("roll: the next bare tap is deferred again", YES, @[@"TAP 37"]);
+    }
+    {
+        TestStream *c = stream(KeyboardCompatibilityModeSwapOptionAndCommand);
+        [c flagsChanged:flagsEvent(kVK_Command, L)];
+        [c forwardDeferredCommandModifierForPointerEvent:click(L) reason:@"left-down"];
+        [c flagsChanged:flagsEvent(kVK_Command, 0)];
+        expect("windows-order: Command is the held LeftAlt, never deferred", YES,
+               @[@"DOWN A4 mod=04", @"UP   A4 mod=00"]);
     }
     if (failures) { printf("%d case(s) failed\n", failures); return 1; }
     puts("all cases passed");
