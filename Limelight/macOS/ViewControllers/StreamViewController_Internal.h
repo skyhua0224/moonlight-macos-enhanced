@@ -502,6 +502,7 @@ static const NSTimeInterval MLStatsOverlayRefreshIntervalSec = 0.5;
 @property (nonatomic) BOOL deferredCommandModifierPendingForShortcutTranslation;
 @property (nonatomic) BOOL deferredCommandModifierForwardedAsHeld;
 @property (nonatomic) NSUInteger deferredCommandModifierDispatchToken;
+@property (nonatomic, strong) NSEvent *deferredCommandModifierEvent;
 
 @property (nonatomic) BOOL savedPresentationOptionsValid;
 @property (nonatomic) NSApplicationPresentationOptions savedPresentationOptions;
@@ -639,6 +640,7 @@ static const NSTimeInterval MLStatsOverlayRefreshIntervalSec = 0.5;
 - (BOOL)handleReleaseMouseCaptureKeyShortcutForEvent:(NSEvent *)event route:(NSString *)route;
 - (BOOL)shouldDeferCommandModifierForShortcutHandlingWithEvent:(NSEvent *)event;
 - (void)resolveDeferredCommandModifierWithoutRemoteTapWithReason:(NSString *)reason event:(NSEvent *)event;
+- (void)forwardDeferredCommandModifierForPointerEvent:(NSEvent *)event reason:(NSString *)reason;
 @end
 @interface StreamViewController (MenuUI) <MLStreamScopedCallbackOwner, NSMenuDelegate>
 - (void)startRemoteDisplayScaleForCurrentSession;
