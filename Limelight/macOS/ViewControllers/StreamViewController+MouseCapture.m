@@ -2329,6 +2329,7 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
     if ([self shouldDeferCommandModifierForShortcutHandlingWithEvent:event]) {
         self.deferredCommandModifierPendingForShortcutTranslation = YES;
         self.deferredCommandModifierForwardedAsHeld = NO;
+        self.deferredCommandModifierEvent = event;
         ++self.deferredCommandModifierDispatchToken;
         Log(LOG_D, @"[diag] deferring command modifier for shortcut translation: %@",
             MLDisconnectEventSummary(event));
@@ -2346,6 +2347,7 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
         if ((relevantModifiers & NSEventModifierFlagCommand) == 0) {
             self.deferredCommandModifierDispatchToken += 1;
             self.deferredCommandModifierPendingForShortcutTranslation = NO;
+            self.deferredCommandModifierEvent = nil;
 
             if (self.deferredCommandModifierForwardedAsHeld) {
                 self.deferredCommandModifierForwardedAsHeld = NO;
@@ -2426,6 +2428,7 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
     [self reassertHiddenLocalCursorIfNeededWithReason:@"left-down"];
     [self logMouseClickDiagnosticsForPhase:@"left-down" event:event];
     [self captureFreeMouseIfNeededForEvent:event];
+    [self forwardDeferredCommandModifierForPointerEvent:event reason:@"left-down"];
     [self dispatchMouseButton:BUTTON_LEFT pressed:YES event:event];
     if (!self.isRemoteDesktopMode) {
         [self captureMouse];
@@ -2451,6 +2454,7 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
     }
 
     int button = (event.buttonNumber == 0) ? BUTTON_LEFT : BUTTON_RIGHT;
+    [self forwardDeferredCommandModifierForPointerEvent:event reason:@"right-down"];
     [self dispatchMouseButton:button pressed:YES event:event];
 }
 
@@ -2477,6 +2481,7 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
         return;
     }
     [self captureFreeMouseIfNeededForEvent:event];
+    [self forwardDeferredCommandModifierForPointerEvent:event reason:@"other-down"];
     [self dispatchMouseButton:button pressed:YES event:event];
 }
 
@@ -2628,6 +2633,7 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
         }
     }
 
+    [self forwardDeferredCommandModifierForPointerEvent:event reason:@"scroll"];
     [self.hidSupport scrollWheel:event];
 }
 
@@ -2711,10 +2717,41 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
 
     self.deferredCommandModifierPendingForShortcutTranslation = NO;
     self.deferredCommandModifierForwardedAsHeld = NO;
+    self.deferredCommandModifierEvent = nil;
     self.deferredCommandModifierDispatchToken += 1;
     Log(LOG_D, @"[diag] deferred command consumed without standalone Win tap: reason=%@ event=%@",
         reason ?: @"(nil)",
         MLDisconnectEventSummary(event));
+}
+
+// A click or scroll while a bare Command press is still deferred means Command
+// is held as a modifier for the pointer: Win+drag moves a window and Win+scroll
+// switches workspaces on Linux tiling desktops, Win+scroll zooms with the
+// Windows Magnifier. Pointer events carry no modifiers to the host, so send the
+// held Command now, before the pointer event, exactly as an undeferred Command
+// edge would go (Win in standard key order). Its release then takes the plain
+// modifier path, and no standalone Win tap is sent.
+- (void)forwardDeferredCommandModifierForPointerEvent:(NSEvent *)event reason:(NSString *)reason {
+    if (!self.deferredCommandModifierPendingForShortcutTranslation) {
+        return;
+    }
+    if ((MLRelevantShortcutModifiers(event.modifierFlags) & NSEventModifierFlagCommand) == 0) {
+        return;
+    }
+
+    NSEvent *commandEvent = self.deferredCommandModifierEvent;
+    self.deferredCommandModifierPendingForShortcutTranslation = NO;
+    self.deferredCommandModifierForwardedAsHeld = NO;
+    self.deferredCommandModifierEvent = nil;
+    self.deferredCommandModifierDispatchToken += 1;
+    if (commandEvent == nil) {
+        return;
+    }
+
+    Log(LOG_I, @"[diag] deferred command forwarded as held for pointer: reason=%@ event=%@",
+        reason ?: @"(nil)",
+        MLDisconnectEventSummary(event));
+    [self.hidSupport flagsChanged:commandEvent];
 }
 
 - (BOOL)performKeyboardTranslationLocalAction:(NSString *)action {

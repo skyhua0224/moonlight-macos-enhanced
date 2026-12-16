@@ -112,6 +112,7 @@ static void LiSendKeyboardEventCtx(PML_INPUT_STREAM_CONTEXT input, short key, ch
 @property BOOL deferredCommandModifierPendingForShortcutTranslation;
 @property BOOL deferredCommandModifierForwardedAsHeld;
 @property NSUInteger deferredCommandModifierDispatchToken;
+@property NSEvent *deferredCommandModifierEvent;
 @property FakeCapsLockCapture *directCapsLockCapture;
 - (BOOL)usesDirectCapsLock;
 @property FakeHID *hidSupport;
