@@ -2067,6 +2067,13 @@ highFreqMotor:(unsigned short)highFreqMotor {
             [self finishWaitingForFirstRenderedFrameVia:@"startup poll"];
             return;
         }
+        if (renderer.canDismissMetalStartupOverlay) {
+            // Clear only the overlay. Keep presentation statistics and the
+            // first-frame timing summary reserved for confirmed presentation.
+            self.waitingForFirstRenderedFrame = NO;
+            self.streamView.statusText = nil;
+            return;
+        }
     }
 
     if (remainingAttempts == 0) {
