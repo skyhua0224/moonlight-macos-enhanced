@@ -1513,6 +1513,8 @@ static BOOL MLGetSharedMetalPipelines(MTLPixelFormat pixelFormat,
     uint64_t _rendererStartTimeMs;
     uint64_t _enhancedStartupPacingUntilMs;
     NSUInteger _enhancedStartupPresentedFrameCount;
+    NSUInteger _metalStartupGeneration;
+    uint64_t _firstMetalCompletionMs;
     BOOL _didLogEnhancedStartupPacing;
     NSUInteger _metalInflightLimit;
     uint64_t _lastDrawableUnavailableLogMs;
@@ -1591,6 +1593,17 @@ static BOOL MLGetSharedMetalPipelines(MTLPixelFormat pixelFormat,
 }
 
 @synthesize videoFormat;
+
+- (BOOL)canDismissMetalStartupOverlay
+{
+    // Give the normal presentation callback priority. Some Sidecar displays
+    // report a zero presentedTime even when video is visible.
+    const uint64_t graceMs = 500;
+    @synchronized (self) {
+        return _activeRendererMode == MLActiveVideoRendererModeEnhanced &&
+            _firstMetalCompletionMs != 0 && LiGetMillis() >= _firstMetalCompletionMs + graceMs;
+    }
+}
 
 - (BOOL)hasPresentedVideo
 {
@@ -3182,7 +3195,11 @@ static CGDirectDisplayID getDisplayID(NSScreen* screen)
     _nativeFallbackScheduled = NO;
     _rendererStartTimeMs = 0;
     _enhancedStartupPacingUntilMs = 0;
-    _enhancedStartupPresentedFrameCount = 0;
+    @synchronized (self) {
+        _enhancedStartupPresentedFrameCount = 0;
+        _metalStartupGeneration++;
+        _firstMetalCompletionMs = 0;
+    }
     _didLogEnhancedStartupPacing = NO;
     _metalInflightLimit = 0;
     _lastDrawableUnavailableLogMs = 0;
@@ -5475,12 +5492,14 @@ void decompressionOutputCallback(void *decompressionOutputRefCon, void *sourceFr
         }
 
         NSUInteger presentedCount = 0;
+        NSUInteger startupGeneration = 0;
         if (!presentingInterpolatedFrame && frameSequence != 0) {
             @synchronized(self) {
                 if (frameSequence != _lastPresentedFrameSequence) {
                     _lastPresentedFrameSequence = frameSequence;
                     _enhancedStartupPresentedFrameCount += 1;
                     presentedCount = _enhancedStartupPresentedFrameCount;
+                    startupGeneration = _metalStartupGeneration;
                 }
             }
         }
@@ -5493,6 +5512,22 @@ void decompressionOutputCallback(void *decompressionOutputRefCon, void *sourceFr
         }
         if (presentedCount > 0) {
             __weak VideoDecoderRenderer *weakSelf = self;
+            // Observe only the first few distinct source frames, so a failed
+            // first buffer can recover without ongoing per-frame overhead.
+            if (presentedCount <= 3) {
+                [commandBuffer addCompletedHandler:^(id<MTLCommandBuffer> completed) {
+                    VideoDecoderRenderer *renderer = weakSelf;
+                    if (!renderer || completed.status != MTLCommandBufferStatusCompleted) {
+                        return;
+                    }
+                    @synchronized (renderer) {
+                        if (renderer->_metalStartupGeneration == startupGeneration &&
+                            renderer->_firstMetalCompletionMs == 0) {
+                            renderer->_firstMetalCompletionMs = LiGetMillis();
+                        }
+                    }
+                }];
+            }
             [drawable addPresentedHandler:^(id<MTLDrawable> presentedDrawable) {
                 VideoDecoderRenderer *renderer = weakSelf;
                 if (presentedDrawable.presentedTime > 0) {
@@ -5561,7 +5596,11 @@ void decompressionOutputCallback(void *decompressionOutputRefCon, void *sourceFr
 {
     _rendererStartTimeMs = LiGetMillis();
     _enhancedStartupPacingUntilMs = _rendererStartTimeMs + kMLEnhancedStartupPacingWindowMs;
-    _enhancedStartupPresentedFrameCount = 0;
+    @synchronized (self) {
+        _enhancedStartupPresentedFrameCount = 0;
+        _metalStartupGeneration++;
+        _firstMetalCompletionMs = 0;
+    }
     _didLogEnhancedStartupPacing = NO;
     if (self.directSubmission) {
         // common-c owns the receive-thread lifecycle. VideoToolbox decodes
@@ -5847,7 +5886,11 @@ static CVReturn displayLinkCallback(CVDisplayLinkRef displayLink,
     _lastLoggedDrawableHeight = 0;
     _rendererStartTimeMs = 0;
     _enhancedStartupPacingUntilMs = 0;
-    _enhancedStartupPresentedFrameCount = 0;
+    @synchronized (self) {
+        _enhancedStartupPresentedFrameCount = 0;
+        _metalStartupGeneration++;
+        _firstMetalCompletionMs = 0;
+    }
     _didLogEnhancedStartupPacing = NO;
     _metalInflightLimit = 0;
     _lastDrawableUnavailableLogMs = 0;

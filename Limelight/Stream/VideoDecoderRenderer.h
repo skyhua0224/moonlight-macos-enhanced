@@ -82,6 +82,8 @@ typedef struct {
 
 @property(nonatomic, readonly) VideoStats videoStats;
 @property(nonatomic, readonly) BOOL hasPresentedVideo;
+// Startup overlay only. GPU completion does not establish presentation.
+@property(nonatomic, readonly) BOOL canDismissMetalStartupOverlay;
 // LiGetMillis() when the first video data reached the decoder / when the first frame counted
 // as rendered (the moment hasPresentedVideo turns true); 0 until then.
 @property(nonatomic, readonly) uint64_t firstDecodeInputMs;
