@@ -70,7 +70,7 @@
 @property (nonatomic, strong, nullable) dispatch_queue_t steamSettingsQueue;
 @property (nonatomic) float steamGyroSensitivity;
 @property (atomic, strong, nullable) id steamRumbleDevice;  // the interface of the Steam Controller that last connected
-@property (nonatomic, strong) Controller *controller;
+@property (atomic, strong) Controller *controller;
 @property (atomic) NSPoint mouseStick;
 @property (nonatomic, weak) Controller *mouseOwner;
 @property (nonatomic, weak) Controller *menuOwner;
