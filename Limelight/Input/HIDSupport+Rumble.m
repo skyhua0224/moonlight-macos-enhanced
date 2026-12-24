@@ -73,7 +73,8 @@ SwitchCommonOutputPacket_t switchRumblePacket;
             break;
         }
         
-        IOHIDDeviceRef device = [self getFirstDevice];
+        id steamDevice = self.steamRumbleDevice;
+        IOHIDDeviceRef device = steamDevice != nil ? (__bridge IOHIDDeviceRef)steamDevice : [self getFirstDevice];
         if (device == nil) {
             continue;
         }
