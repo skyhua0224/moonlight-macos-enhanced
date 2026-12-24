@@ -23,8 +23,14 @@ int main(void) {
   report[0] = 0x43;
   CHECK(!steam_parse_state(report, sizeof(report), &state));
   CHECK(memcmp(&before, &state, sizeof(state)) == 0);
-  report[0] = 0x42;
-  CHECK(steam_parse_state(report, sizeof(report), &state));
+  const uint8_t ids[2] = {0x42, 0x47};
+  for (int i = 0; i < 2; i++) {
+    steam_state decoded = {0};
+    report[0] = ids[i];
+    CHECK(steam_parse_state(report, sizeof(report), &decoded));
+    CHECK(decoded.buttons == before.buttons && decoded.left_trigger == 255 && decoded.right_trigger == 128);
+    CHECK(decoded.left_x == 32767 && decoded.left_y == -32768 && decoded.right_x == 0 && decoded.right_y == -1);
+  }
   report[7] = 0xFF;
   CHECK(steam_parse_state(report, sizeof(report), &state) && state.left_trigger == 0);
 
