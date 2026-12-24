@@ -2593,6 +2593,7 @@ highFreqMotor:(unsigned short)highFreqMotor {
 - (void)setMotionEventState:(unsigned short)controllerNumber
                   motionType:(unsigned char)motionType
                 reportRateHz:(unsigned short)reportRateHz {
+    [self.hidSupport setMotionEventState:controllerNumber motionType:motionType reportRateHz:reportRateHz];
     if (!self.hidSupport.shouldSendInputEvents) {
         return;
     }

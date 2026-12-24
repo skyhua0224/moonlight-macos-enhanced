@@ -41,7 +41,15 @@
 @property (nonatomic) uint32_t physicalButtons;
 @property (nonatomic) int family;            // pad_family
 @property (nonatomic, copy) NSString *memoryKey;
-@property (nonatomic) steam_state lastSteamState;  // Steam Controller only: what this pad last sent
+// Steam Controller only.
+@property (nonatomic) BOOL steamExtras;      // announced with a touchpad, and motion when it is on
+@property (nonatomic) steam_state steamState;
+@property (nonatomic) unsigned steamTouches; // bit 0 left trackpad, bit 1 right one: contacts the host holds
+@property (nonatomic) unsigned short gyroRateHz;
+@property (nonatomic) unsigned short accelRateHz;
+@property (nonatomic) CFAbsoluteTime lastGyroSent;
+@property (nonatomic) CFAbsoluteTime lastAccelSent;
+@property (nonatomic) BOOL gyroMoving;       // the last rotation rate sent was not zero
 @end
 
 @interface HIDSupport () <CoreHIDMouseDriverDelegate>
@@ -60,6 +68,8 @@
 @property (nonatomic) IOHIDManagerRef hidManager;
 @property (nonatomic, strong, nullable) NSTimer *steamSettingsTimer;
 @property (nonatomic, strong, nullable) dispatch_queue_t steamSettingsQueue;
+@property (nonatomic) float steamGyroSensitivity;
+@property (atomic, strong, nullable) id steamRumbleDevice;  // the interface of the Steam Controller that last connected
 @property (nonatomic, strong) Controller *controller;
 @property (nonatomic) BOOL gamepadMouseModeEnabled;
 @property (nonatomic) BOOL gamepadMouseModeLongPressMenuEnabled;

@@ -52,7 +52,7 @@ region = region.replace("CFAbsoluteTimeGetCurrent()", "gNow")
 methods = []
 for signature in ("- (void)markHIDGamepadReportSeen", "- (HIDPadSlot *)padSlotForDevice:", "- (HIDPadSlot *)takePadSlotForDevice:",
                   "- (void)runWithPadSlot:", "- (BOOL)assignPlayerForPad:", "- (unsigned)hidActiveMaskFor:", "- (void)sendControllerEvent {",
-                  "- (void)setGamepadMouseModeActive:"):
+                  "- (void)setGamepadMouseModeActive:", "- (void)retirePadSlot:", "- (void)resetSteamPad:", "- (void)describeSteamPad:"):
     methods.append(extract_block(hid, signature))
 methods_text = "\n\n".join(methods)
 methods_text = methods_text.replace("IOHIDDeviceGetProperty(device, CFSTR(kIOHIDSerialNumberKey))", "fakeSerial(device)")
@@ -63,7 +63,11 @@ value_cb = extract_block(hid, "void myHIDCallback(")
 value_cb = value_cb.replace("IOHIDValueGetElement(value)", "fakeValueElement(value)").replace("IOHIDElementGetUsagePage(elem)", "fakePage(elem)")
 value_cb = value_cb.replace("IOHIDElementGetUsage(elem)", "fakeUsage(elem)").replace("IOHIDValueGetIntegerValue(value)", "fakeValueInt(value)")
 removal_cb = extract_block(hid, "void myHIDDeviceRemovalCallback(")
-steam_fns = extract_block(hid, "static void HIDHandleSteamReport(")
+steam_fns = extract_block(hid, "static void HIDSendSteamExtras(") + "\n" + extract_block(hid, "static void HIDHandleSteamReport(")
+steam_fns = steam_fns.replace("CFAbsoluteTimeGetCurrent()", "gNow")
+# The fake device is a C struct: it cannot be kept as an object.
+steam_fns = steam_fns.replace("(__bridge id)device", "nil")
+removal_cb = removal_cb.replace("self.steamRumbleDevice == (__bridge id)device", "NO")
 
 harness = r'''
 #import <Foundation/Foundation.h>
@@ -88,9 +92,18 @@ void Log(LogLevel level, NSString *fmt, ...) {
 
 enum { A_FLAG = 1 << 0, B_FLAG = 1 << 1, X_FLAG = 1 << 2, Y_FLAG = 1 << 3, LB_FLAG = 1 << 4, RB_FLAG = 1 << 5, BACK_FLAG = 1 << 6,
        PLAY_FLAG = 1 << 7, SPECIAL_FLAG = 1 << 8, MISC_FLAG = 1 << 9, LS_CLK_FLAG = 1 << 10, RS_CLK_FLAG = 1 << 11, UP_FLAG = 1 << 12,
-       DOWN_FLAG = 1 << 13, LEFT_FLAG = 1 << 14, RIGHT_FLAG = 1 << 15, TOUCHPAD_FLAG = 1 << 16 };
+       DOWN_FLAG = 1 << 13, LEFT_FLAG = 1 << 14, RIGHT_FLAG = 1 << 15, TOUCHPAD_FLAG = 1 << 16,
+       PADDLE1_FLAG = 1 << 17, PADDLE2_FLAG = 1 << 18, PADDLE3_FLAG = 1 << 19, PADDLE4_FLAG = 1 << 20 };
 #define LI_CCAP_ANALOG_TRIGGERS 0x01
 #define LI_CCAP_RUMBLE 0x02
+#define LI_CCAP_TOUCHPAD 0x08
+#define LI_CCAP_ACCEL 0x10
+#define LI_CCAP_GYRO 0x20
+#define LI_TOUCH_EVENT_DOWN 1
+#define LI_TOUCH_EVENT_UP 2
+#define LI_TOUCH_EVENT_MOVE 3
+#define LI_MOTION_TYPE_ACCEL 1
+#define LI_MOTION_TYPE_GYRO 2
 #define CONTROLLER_SHORTCUT_LEFT_TRIGGER_MARKER (1u << 30)
 #define CONTROLLER_SHORTCUT_RIGHT_TRIGGER_MARKER (1u << 31)
 static uint32_t ControllerShortcutProtocolMask(uint64_t v) { return (uint32_t)v; }
@@ -113,6 +126,30 @@ int LiSendMultiControllerEventCtx(PML_INPUT_STREAM_CONTEXT ctx, short player, sh
                                   short lx, short ly, short rx, short ry) {
     (void)ctx; gStates[gStateCount++] = (State){player, (unsigned)(unsigned short)mask, buttons, lt, rt, lx, ly, rx, ry}; return 0;
 }
+
+typedef struct { int player, event; unsigned pointer; float x, y; } Touch;
+typedef struct { int player, type; float x, y, z; } Motion;
+static Touch gTouches[64]; static int gTouchCount;
+static Motion gMotions[64]; static int gMotionCount;
+int LiSendControllerTouchEventCtx(PML_INPUT_STREAM_CONTEXT ctx, uint8_t player, uint8_t event, uint32_t pointer, float x, float y, float pressure) {
+    (void)ctx; (void)pressure; gTouches[gTouchCount++] = (Touch){player, event, pointer, x, y}; return 0;
+}
+int LiSendControllerMotionEventCtx(PML_INPUT_STREAM_CONTEXT ctx, uint8_t player, uint8_t type, float x, float y, float z) {
+    (void)ctx; gMotions[gMotionCount++] = (Motion){player, type, x, y, z}; return 0;
+}
+static NSInteger gVirtualType, gMotionMode;
+@interface SettingsClass : NSObject
+@end
+@implementation SettingsClass
++ (NSInteger)controllerVirtualTypeFor:(NSString *)key { (void)key; return gVirtualType; }
++ (NSInteger)controllerMotionModeFor:(NSString *)key { (void)key; return gMotionMode; }
++ (NSDictionary<NSString *, NSNumber *> *)dualSenseClientValuesFor:(NSString *)key { (void)key; return @{@"gyroSensitivity": @1.0}; }
+@end
+@interface FakeHost : NSObject
+@property (nonatomic, copy) NSString *uuid;
+@end
+@implementation FakeHost
+@end
 
 #define BUTTON_ACTION_RELEASE 8
 #define BUTTON_LEFT 1
@@ -180,7 +217,15 @@ static unsigned gButtonUnion, gPhysicalUnion;
 @property (nonatomic) uint32_t physicalButtons;
 @property (nonatomic) int family;
 @property (nonatomic, copy) NSString *memoryKey;
-@property (nonatomic) steam_state lastSteamState;
+// Steam Controller only.
+@property (nonatomic) BOOL steamExtras;      // announced with a touchpad, and motion when it is on
+@property (nonatomic) steam_state steamState;
+@property (nonatomic) unsigned steamTouches; // bit 0 left trackpad, bit 1 right one: contacts the host holds
+@property (nonatomic) unsigned short gyroRateHz;
+@property (nonatomic) unsigned short accelRateHz;
+@property (nonatomic) CFAbsoluteTime lastGyroSent;
+@property (nonatomic) CFAbsoluteTime lastAccelSent;
+@property (nonatomic) BOOL gyroMoving;       // the last rotation rate sent was not zero
 @end
 @implementation HIDPadSlot
 @end
@@ -202,6 +247,13 @@ static unsigned gButtonUnion, gPhysicalUnion;
 @property (nonatomic, copy) unsigned (^hidActiveMaskProvider)(void);
 @property (nonatomic, strong) NSTimer *gamepadMenuTimer;
 @property (nonatomic) BOOL gamepadMenuPressed;
+@property (nonatomic, strong) FakeHost *host;
+@property (nonatomic) float steamGyroSensitivity;
+@property (atomic, strong) id steamRumbleDevice;
+- (void)sendSteamSettings;
+- (void)retirePadSlot:(HIDPadSlot *)gone;
+- (void)resetSteamPad:(HIDPadSlot *)pad;
+- (void)describeSteamPad:(HIDPadSlot *)pad wireType:(unsigned *)wireType buttons:(uint32_t *)buttons capabilities:(uint16_t *)capabilities;
 - (uint64_t)evaluateControllerShortcuts;
 - (void)traceHIDControllerSend:(const char *)kind player:(int)player mask:(int)mask;
 - (void)updateButtonFlags:(int)flag state:(BOOL)set;
@@ -217,6 +269,7 @@ static unsigned gButtonUnion, gPhysicalUnion;
 @end
 
 @implementation HIDSupport
+- (void)sendSteamSettings {}
 - (uint64_t)evaluateControllerShortcuts { return 0; }
 - (void)traceHIDControllerSend:(const char *)kind player:(int)player mask:(int)mask { (void)kind; (void)player; (void)mask; }
 - (void)updateButtonFlags:(int)flag state:(BOOL)set {
@@ -394,6 +447,53 @@ int main(void) {
         myHIDDeviceRemovalCallback((__bridge void *)s, 0, NULL, (IOHIDDeviceRef)&seriesA);
         CHECK(s.controller.lastRightStickX == 0);                              // and the pointer stops with the pad
 
+        printf("Steam Controller, host type Automatic, then DualShock 4, through a puck:\n");
+        {
+            static FakeDevice puck = {.vid = 0x28DE, .pid = 0x1304};
+            void (^report)(HIDSupport *, const uint8_t *, CFIndex) = ^(HIDSupport *target, const uint8_t *bytes, CFIndex length) {
+                HIDPadSlot *slot = [target padSlotForDevice:(IOHIDDeviceRef)&puck];
+                [target runWithPadSlot:slot body:^{ HIDHandleSteamReport(target, (IOHIDDeviceRef)&puck, bytes, length); }];
+            };
+            uint8_t state[46] = {0x42, 0, 0x81};                                  // A and R4
+            state[5] = 0x02;                                                      // left trackpad touched
+            state[43] = 0x10;                                                     // gyro y 4096
+            s = fresh(0);
+            gVirtualType = 0; gTouchCount = gMotionCount = 0; gNow = 100;
+            report(s, state, sizeof(state));
+            CHECK(gArrivalCount == 1 && gArrivals[0].type == 0 && gArrivals[0].caps == (LI_CCAP_ANALOG_TRIGGERS | LI_CCAP_RUMBLE));
+            CHECK(gStateCount == 1 && gStates[0].buttons == (A_FLAG | PADDLE1_FLAG));
+            CHECK(gTouchCount == 0 && gMotionCount == 0);
+            report(s, state, sizeof(state));
+            CHECK(gStateCount == 1);                                              // nothing changed, nothing sent
+
+            const uint8_t gone[2] = {0x79, 1};
+            report(s, gone, 2);
+            CHECK(gAssigned == 0 && gStateCount == 2 && gStates[1].buttons == 0 && gStates[1].mask == 0 && !s.hidGamepadReportSeen);
+            report(s, gone, 2);
+            CHECK(gStateCount == 2 && gReleasedCount == 1);
+
+            gVirtualType = 2;
+            report(s, state, sizeof(state));
+            CHECK(gArrivalCount == 2 && gArrivals[1].type == LI_CTYPE_PS_FOR_TEST);
+            CHECK(gArrivals[1].caps == (LI_CCAP_ANALOG_TRIGGERS | LI_CCAP_RUMBLE | LI_CCAP_TOUCHPAD | LI_CCAP_ACCEL | LI_CCAP_GYRO));
+            CHECK(gTouchCount == 1 && gTouches[0].event == LI_TOUCH_EVENT_DOWN && gTouches[0].pointer == 0 && gTouches[0].x == 0.25f);
+            CHECK(gMotionCount == 0);                                             // the host has not asked
+            HIDPadSlot *slot = [s padSlotForDevice:(IOHIDDeviceRef)&puck];
+            slot.gyroRateHz = 100;
+            report(s, state, sizeof(state));
+            CHECK(gMotionCount == 1 && gMotions[0].type == LI_MOTION_TYPE_GYRO && gMotions[0].z == -250.0f);
+            report(s, state, sizeof(state));
+            CHECK(gMotionCount == 1 && gTouchCount == 1);                         // within the host's rate, finger still
+            gNow += 0.01;
+            report(s, state, sizeof(state));
+            CHECK(gMotionCount == 2);
+            s.shouldSendInputEvents = NO;
+            report(s, state, sizeof(state));
+            report(s, state, sizeof(state));
+            CHECK(gMotionCount == 3 && gMotions[2].z == 0.0f);                    // a pause stops the rotation, once
+            CHECK(gTouchCount == 2 && gTouches[1].event == LI_TOUCH_EVENT_UP);
+        }
+
         printf("Two Steam Controllers, and a report that swaps buttons:\n");
         {
             static FakeDevice first = {.vid = 0x28DE, .pid = 0x1303, .serial = "S1"}, second = {.vid = 0x28DE, .pid = 0x1303, .serial = "S2"};
@@ -401,7 +501,7 @@ int main(void) {
                 uint8_t bytes[46] = {0x45, 0, (uint8_t)buttons, (uint8_t)(buttons >> 8), (uint8_t)(buttons >> 16), (uint8_t)(buttons >> 24)};
                 const uint8_t *data = bytes;
                 HIDPadSlot *slot = [target padSlotForDevice:(IOHIDDeviceRef)device];
-                [target runWithPadSlot:slot body:^{ HIDHandleSteamReport(target, data, 46); }];
+                [target runWithPadSlot:slot body:^{ HIDHandleSteamReport(target, (IOHIDDeviceRef)device, data, 46); }];
             };
             s = fresh(0);
             report(s, &first, STEAM_BUTTON_A);
