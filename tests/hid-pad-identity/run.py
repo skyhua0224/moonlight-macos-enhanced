@@ -63,6 +63,7 @@ value_cb = extract_block(hid, "void myHIDCallback(")
 value_cb = value_cb.replace("IOHIDValueGetElement(value)", "fakeValueElement(value)").replace("IOHIDElementGetUsagePage(elem)", "fakePage(elem)")
 value_cb = value_cb.replace("IOHIDElementGetUsage(elem)", "fakeUsage(elem)").replace("IOHIDValueGetIntegerValue(value)", "fakeValueInt(value)")
 removal_cb = extract_block(hid, "void myHIDDeviceRemovalCallback(")
+steam_fns = extract_block(hid, "static void HIDHandleSteamReport(")
 
 harness = r'''
 #import <Foundation/Foundation.h>
@@ -71,6 +72,7 @@ harness = r'''
 #import <execinfo.h>
 #import <signal.h>
 #import "XboxHIDLayout.h"
+#import "SteamHIDLayout.h"
 #import "PadIdentity.h"
 #import "DS5PadPresence.h"
 
@@ -131,7 +133,7 @@ static BOOL isXbox(IOHIDDeviceRef d) {
     return usbIdFromDevice(d, @kIOHIDVendorIDKey) == 0x045E && (usbIdFromDevice(d, @kIOHIDProductIDKey) == 0x02FD || usbIdFromDevice(d, @kIOHIDProductIDKey) == 0x0B13);
 }
 static BOOL isKingKong(IOHIDDeviceRef d) { return usbIdFromDevice(d, @kIOHIDVendorIDKey) == 0x045E && usbIdFromDevice(d, @kIOHIDProductIDKey) == 0x02e0; }
-static BOOL isSteamController(IOHIDDeviceRef d) { return usbIdFromDevice(d, @kIOHIDVendorIDKey) == 0x28DE && usbIdFromDevice(d, @kIOHIDProductIDKey) == 0x1303; }
+static BOOL isSteamController(IOHIDDeviceRef d) { return steam_is_controller(usbIdFromDevice(d, @kIOHIDVendorIDKey), usbIdFromDevice(d, @kIOHIDProductIDKey)); }
 static BOOL isPS4(IOHIDDeviceRef d) {
     return usbIdFromDevice(d, @kIOHIDVendorIDKey) == 0x054C && (usbIdFromDevice(d, @kIOHIDProductIDKey) == 0x09CC || usbIdFromDevice(d, @kIOHIDProductIDKey) == 0x05c4);
 }
@@ -153,6 +155,8 @@ static BOOL HIDValidateInputContext(PML_INPUT_STREAM_CONTEXT ctx, const char *op
 static void HIDDispatchInput(id support, PML_INPUT_STREAM_CONTEXT ctx, dispatch_block_t block) { (void)support; (void)ctx; block(); }
 
 FAMILY_FN_HERE
+
+static unsigned gButtonUnion, gPhysicalUnion;
 
 @interface Controller : NSObject
 @property(nonatomic) int playerIndex, lastButtonFlags;
@@ -176,6 +180,7 @@ FAMILY_FN_HERE
 @property (nonatomic) uint32_t physicalButtons;
 @property (nonatomic) int family;
 @property (nonatomic, copy) NSString *memoryKey;
+@property (nonatomic) steam_state lastSteamState;
 @end
 @implementation HIDPadSlot
 @end
@@ -216,12 +221,14 @@ FAMILY_FN_HERE
 - (void)traceHIDControllerSend:(const char *)kind player:(int)player mask:(int)mask { (void)kind; (void)player; (void)mask; }
 - (void)updateButtonFlags:(int)flag state:(BOOL)set {
     if (set) self.controller.lastButtonFlags |= flag; else self.controller.lastButtonFlags &= ~flag;
+    if (set) gButtonUnion |= (unsigned)self.controller.lastButtonFlags;   // what was down together on the way
+    gPhysicalUnion |= self.controllerShortcutPhysicalButtons;
 }
 - (xbox_stick_shaping)xboxStickShapingForRightStick:(BOOL)right { (void)right; return xbox_stick_shaping_default(); }
 ''' + methods_text + r'''
 @end
 
-''' + region + "\n" + value_cb + "\n" + removal_cb + r'''
+''' + region + "\n" + value_cb + "\n" + removal_cb + "\n" + steam_fns + r'''
 
 static void crashHandler(int sig) {
     (void)sig;
@@ -386,6 +393,29 @@ int main(void) {
         CHECK(s.controller.lastRightStickX == 32767);                          // the display tick reads the held stick here
         myHIDDeviceRemovalCallback((__bridge void *)s, 0, NULL, (IOHIDDeviceRef)&seriesA);
         CHECK(s.controller.lastRightStickX == 0);                              // and the pointer stops with the pad
+
+        printf("Two Steam Controllers, and a report that swaps buttons:\n");
+        {
+            static FakeDevice first = {.vid = 0x28DE, .pid = 0x1303, .serial = "S1"}, second = {.vid = 0x28DE, .pid = 0x1303, .serial = "S2"};
+            void (^report)(HIDSupport *, FakeDevice *, uint32_t) = ^(HIDSupport *target, FakeDevice *device, uint32_t buttons) {
+                uint8_t bytes[46] = {0x45, 0, (uint8_t)buttons, (uint8_t)(buttons >> 8), (uint8_t)(buttons >> 16), (uint8_t)(buttons >> 24)};
+                const uint8_t *data = bytes;
+                HIDPadSlot *slot = [target padSlotForDevice:(IOHIDDeviceRef)device];
+                [target runWithPadSlot:slot body:^{ HIDHandleSteamReport(target, data, 46); }];
+            };
+            s = fresh(0);
+            report(s, &first, STEAM_BUTTON_A);
+            report(s, &second, 0);
+            report(s, &first, 0);
+            CHECK(lastStateOf(0).buttons == 0);                                   // the other pad did not hide the release
+
+            // View, Menu and RB, then View, Menu and LB: LB and RB were never down together.
+            report(s, &first, STEAM_BUTTON_BACK | STEAM_BUTTON_START | STEAM_BUTTON_RB);
+            gButtonUnion = 0; gPhysicalUnion = 0;
+            report(s, &first, STEAM_BUTTON_BACK | STEAM_BUTTON_START | STEAM_BUTTON_LB);
+            CHECK((gButtonUnion & (LB_FLAG | RB_FLAG)) == LB_FLAG);
+            CHECK(gPhysicalUnion == (BACK_FLAG | PLAY_FLAG | LB_FLAG));
+        }
 
         printf(failures ? "FAIL: %d check(s) failed\n" : "PASS: hid pad identity\n", failures);
     }

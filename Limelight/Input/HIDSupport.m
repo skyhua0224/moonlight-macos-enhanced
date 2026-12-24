@@ -2466,11 +2466,22 @@ static void HIDHandleSteamReport(HIDSupport *self, const uint8_t *report, CFInde
         {STEAM_BUTTON_UP, UP_FLAG}, {STEAM_BUTTON_DOWN, DOWN_FLAG}, {STEAM_BUTTON_LEFT, LEFT_FLAG}, {STEAM_BUTTON_RIGHT, RIGHT_FLAG},
         {STEAM_BUTTON_BACK, BACK_FLAG}, {STEAM_BUTTON_START, PLAY_FLAG}, {STEAM_BUTTON_GUIDE, SPECIAL_FLAG}, {STEAM_BUTTON_QAM, MISC_FLAG},
     };
+    // Shortcuts are evaluated on every button: the whole report is in place first, and releases go before presses, so no
+    // combination is seen that the controller never reported.
+    uint32_t mapped = 0, pressed = 0;
     for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++) {
-        [self updateButtonFlags:map[i].flag state:(state.buttons & map[i].button) != 0];
+        mapped |= (uint32_t)map[i].flag;
+        if ((state.buttons & map[i].button) != 0) pressed |= (uint32_t)map[i].flag;
     }
+    self.controllerShortcutPhysicalButtons = (self.controllerShortcutPhysicalButtons & ~mapped) | pressed;
     self.controller.lastLeftTrigger = state.left_trigger;
     self.controller.lastRightTrigger = state.right_trigger;
+    for (int pass = 0; pass < 2; pass++) {
+        for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++) {
+            const BOOL set = (pressed & (uint32_t)map[i].flag) != 0;
+            if (set == (pass == 1)) [self updateButtonFlags:map[i].flag state:set];
+        }
+    }
     // xbox_stick_shape takes HID's vertical axis, up low; this controller has up high.
     const xbox_stick_out left = xbox_stick_shape(xbox_axis_unit(state.left_x, INT16_MIN, INT16_MAX),
         -xbox_axis_unit(state.left_y, INT16_MIN, INT16_MAX), [self xboxStickShapingForRightStick:NO]);
@@ -2483,12 +2494,12 @@ static void HIDHandleSteamReport(HIDSupport *self, const uint8_t *report, CFInde
 
     const BOOL first = !self.currentPad.reportSeen;
     [self markHIDGamepadReportSeen];
-    const steam_state last = self.lastSteamState;
+    const steam_state last = self.currentPad.lastSteamState;
     const BOOL changed = state.buttons != last.buttons || state.left_trigger != last.left_trigger || state.right_trigger != last.right_trigger ||
         state.left_x != last.left_x || state.left_y != last.left_y || state.right_x != last.right_x || state.right_y != last.right_y;
     if (self.controllerDriver == 0 && (first || changed)) {
         [self sendControllerEvent];
-        self.lastSteamState = state;
+        self.currentPad.lastSteamState = state;
     }
 }
 

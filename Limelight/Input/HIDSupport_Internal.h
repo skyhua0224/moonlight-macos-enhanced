@@ -41,6 +41,7 @@
 @property (nonatomic) uint32_t physicalButtons;
 @property (nonatomic) int family;            // pad_family
 @property (nonatomic, copy) NSString *memoryKey;
+@property (nonatomic) steam_state lastSteamState;  // Steam Controller only: what this pad last sent
 @end
 
 @interface HIDSupport () <CoreHIDMouseDriverDelegate>
@@ -59,7 +60,6 @@
 @property (nonatomic) IOHIDManagerRef hidManager;
 @property (nonatomic, strong, nullable) NSTimer *steamSettingsTimer;
 @property (nonatomic, strong, nullable) dispatch_queue_t steamSettingsQueue;
-@property (nonatomic) steam_state lastSteamState;
 @property (nonatomic, strong) Controller *controller;
 @property (nonatomic) BOOL gamepadMouseModeEnabled;
 @property (nonatomic) BOOL gamepadMouseModeLongPressMenuEnabled;
