@@ -951,6 +951,7 @@ static int HIDPadFamilyOfDevice(IOHIDDeviceRef device) {
     if (isXbox(device) || isKingKong(device)) return PAD_FAMILY_XBOX;
     if (isPS4(device)) return PAD_FAMILY_PLAYSTATION;
     if (isNintendo(device)) return PAD_FAMILY_NINTENDO;
+    if (isSteamController(device)) return PAD_FAMILY_STEAM;
     return PAD_FAMILY_UNKNOWN;  // a DualSense or anything else: GameController carries it, the HID driver says nothing
 }
 
@@ -2361,6 +2362,7 @@ static const char *HIDParserName(IOHIDDeviceRef device) {
     if (isPS4(device)) return "ps4-reports";
     if (isPlayStation(device)) return "ds5-reports";
     if (isNintendo(device)) return "switch-reports";
+    if (isSteamController(device)) return "steam-reports";
     return "none";
 }
 
@@ -2447,16 +2449,57 @@ void myHIDCallback(void* context, IOReturn result, void* sender, IOHIDValueRef v
         } else if (isKingKong(device)) {
             HIDHandleXboxFamilyValue(self, device, elem, usagePage, usage, intValue, YES);
         }
-        if (slot != nil && self.controllerDriver == 0) {
+        // A Steam Controller is read from its reports; its values say nothing more.
+        if (slot != nil && slot.family != PAD_FAMILY_STEAM && self.controllerDriver == 0) {
             [self sendControllerEvent];
         }
     }];
+}
+
+static void HIDHandleSteamReport(HIDSupport *self, const uint8_t *report, CFIndex length) {
+    steam_state state = {0};
+    if (length < 0 || !steam_parse_state(report, (size_t)length, &state)) return;
+
+    const struct { uint32_t button; int flag; } map[] = {
+        {STEAM_BUTTON_A, A_FLAG}, {STEAM_BUTTON_B, B_FLAG}, {STEAM_BUTTON_X, X_FLAG}, {STEAM_BUTTON_Y, Y_FLAG},
+        {STEAM_BUTTON_LB, LB_FLAG}, {STEAM_BUTTON_RB, RB_FLAG}, {STEAM_BUTTON_LS, LS_CLK_FLAG}, {STEAM_BUTTON_RS, RS_CLK_FLAG},
+        {STEAM_BUTTON_UP, UP_FLAG}, {STEAM_BUTTON_DOWN, DOWN_FLAG}, {STEAM_BUTTON_LEFT, LEFT_FLAG}, {STEAM_BUTTON_RIGHT, RIGHT_FLAG},
+        {STEAM_BUTTON_BACK, BACK_FLAG}, {STEAM_BUTTON_START, PLAY_FLAG}, {STEAM_BUTTON_GUIDE, SPECIAL_FLAG}, {STEAM_BUTTON_QAM, MISC_FLAG},
+    };
+    for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++) {
+        [self updateButtonFlags:map[i].flag state:(state.buttons & map[i].button) != 0];
+    }
+    self.controller.lastLeftTrigger = state.left_trigger;
+    self.controller.lastRightTrigger = state.right_trigger;
+    // xbox_stick_shape takes HID's vertical axis, up low; this controller has up high.
+    const xbox_stick_out left = xbox_stick_shape(xbox_axis_unit(state.left_x, INT16_MIN, INT16_MAX),
+        -xbox_axis_unit(state.left_y, INT16_MIN, INT16_MAX), [self xboxStickShapingForRightStick:NO]);
+    const xbox_stick_out right = xbox_stick_shape(xbox_axis_unit(state.right_x, INT16_MIN, INT16_MAX),
+        -xbox_axis_unit(state.right_y, INT16_MIN, INT16_MAX), [self xboxStickShapingForRightStick:YES]);
+    self.controller.lastLeftStickX = left.x;
+    self.controller.lastLeftStickY = left.y;
+    self.controller.lastRightStickX = right.x;
+    self.controller.lastRightStickY = right.y;
+
+    const BOOL first = !self.currentPad.reportSeen;
+    [self markHIDGamepadReportSeen];
+    const steam_state last = self.lastSteamState;
+    const BOOL changed = state.buttons != last.buttons || state.left_trigger != last.left_trigger || state.right_trigger != last.right_trigger ||
+        state.left_x != last.left_x || state.left_y != last.left_y || state.right_x != last.right_x || state.right_y != last.right_y;
+    if (self.controllerDriver == 0 && (first || changed)) {
+        [self sendControllerEvent];
+        self.lastSteamState = state;
+    }
 }
 
 static void HIDHandleReport(HIDSupport *self, IOHIDDeviceRef device, IOHIDReportType type, uint32_t reportID, uint8_t *report,
                             CFIndex reportLength) {
     self.hidInputReportCount += 1;
     HIDLogFirstReport(device, reportID, report, reportLength);
+    if (isSteamController(device)) {
+        HIDHandleSteamReport(self, report, reportLength);
+        return;
+    }
     if (!isPlayStation(device) && !isNintendo(device)) {
         return;
     };
@@ -2687,6 +2730,7 @@ void myHIDDeviceMatchingCallback(void * _Nullable        context,
     if (isXbox(device)) (void)HIDXboxPadStateFor(device, NO);
     else if (isKingKong(device)) (void)HIDXboxPadStateFor(device, YES);
     (void)[self padSlotForDevice:device];
+    if (isSteamController(device)) [self startSteamSettingsTimer];
     [self rumbleSync];
 }
 
@@ -2900,6 +2944,33 @@ void myHIDDeviceRemovalCallback(void * _Nullable        context,
             self.hidGamepadReportSeen ? 1 : 0];
 }
 
+// Turns off the Steam Controller's own mouse and keyboard, and keeps them off for as long as the manager runs.
+- (void)startSteamSettingsTimer {
+    [self sendSteamSettings];
+    if (self.steamSettingsTimer != nil) return;
+    __weak HIDSupport *weakSelf = self;
+    self.steamSettingsTimer = [NSTimer timerWithTimeInterval:STEAM_SETTINGS_INTERVAL_SECONDS repeats:YES block:^(NSTimer *timer) {
+        [weakSelf sendSteamSettings];
+    }];
+    [[NSRunLoop mainRunLoop] addTimer:self.steamSettingsTimer forMode:NSRunLoopCommonModes];
+}
+
+- (void)sendSteamSettings {
+    if (self.hidManager == NULL || self.controllerDriver != 0) return;
+    if (self.steamSettingsQueue == nil) self.steamSettingsQueue = dispatch_queue_create("steamSettingsQueue", nil);
+    NSSet *devices = CFBridgingRelease(IOHIDManagerCopyDevices(self.hidManager));
+    for (id object in devices) {
+        if (!isSteamController((__bridge IOHIDDeviceRef)object)) continue;
+        // Over Bluetooth the call waits for the controller, so it stays off the main thread.
+        dispatch_async(self.steamSettingsQueue, ^{
+            uint8_t report[STEAM_SETTINGS_REPORT_LENGTH];
+            steam_build_lizard_off(report);
+            const IOReturn result = IOHIDDeviceSetReport((__bridge IOHIDDeviceRef)object, kIOHIDReportTypeFeature, report[0], report, sizeof(report));
+            if (result != kIOReturnSuccess) Log(LOG_W, @"[controller-hid] Steam Controller settings report failed: 0x%x", (unsigned)result);
+        });
+    }
+}
+
 - (void)setupHidManager {
     // Asked before the open: the open itself requests access on the process's behalf when it was never decided (IOHIDLib.h).
     const IOHIDAccessType listenAccess = IOHIDCheckAccess(kIOHIDRequestTypeListenEvent);
@@ -2914,6 +2985,9 @@ void myHIDDeviceRemovalCallback(void * _Nullable        context,
                          @{@kIOHIDDeviceUsagePageKey: @(kHIDPage_GenericDesktop), @kIOHIDDeviceUsageKey: @(kHIDUsage_GD_Joystick)},
                          @{@kIOHIDDeviceUsagePageKey: @(kHIDPage_GenericDesktop), @kIOHIDDeviceUsageKey: @(kHIDUsage_GD_GamePad)},
                          @{@kIOHIDDeviceUsagePageKey: @(kHIDPage_GenericDesktop), @kIOHIDDeviceUsageKey: @(kHIDUsage_GD_MultiAxisController)},
+                         // The Steam Controller declares itself as a mouse.
+                         @{@kIOHIDVendorIDKey: @(STEAM_VENDOR_ID), @kIOHIDProductIDKey: @(STEAM_PRODUCT_USB)},
+                         @{@kIOHIDVendorIDKey: @(STEAM_VENDOR_ID), @kIOHIDProductIDKey: @(STEAM_PRODUCT_BLE)},
                          ];
     IOHIDManagerSetDeviceMatchingMultiple(self.hidManager, (__bridge CFArrayRef)matches);
     
@@ -2960,6 +3034,8 @@ void myHIDDeviceRemovalCallback(void * _Nullable        context,
 }
 
 - (void)tearDownHidManagerOnMainThread {
+    [self.steamSettingsTimer invalidate];
+    self.steamSettingsTimer = nil;
     [self.gamepadMenuTimer invalidate];
     self.gamepadMenuTimer = nil;
     self.gamepadMenuPressed = NO;

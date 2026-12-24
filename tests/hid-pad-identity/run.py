@@ -131,6 +131,7 @@ static BOOL isXbox(IOHIDDeviceRef d) {
     return usbIdFromDevice(d, @kIOHIDVendorIDKey) == 0x045E && (usbIdFromDevice(d, @kIOHIDProductIDKey) == 0x02FD || usbIdFromDevice(d, @kIOHIDProductIDKey) == 0x0B13);
 }
 static BOOL isKingKong(IOHIDDeviceRef d) { return usbIdFromDevice(d, @kIOHIDVendorIDKey) == 0x045E && usbIdFromDevice(d, @kIOHIDProductIDKey) == 0x02e0; }
+static BOOL isSteamController(IOHIDDeviceRef d) { return usbIdFromDevice(d, @kIOHIDVendorIDKey) == 0x28DE && usbIdFromDevice(d, @kIOHIDProductIDKey) == 0x1303; }
 static BOOL isPS4(IOHIDDeviceRef d) {
     return usbIdFromDevice(d, @kIOHIDVendorIDKey) == 0x054C && (usbIdFromDevice(d, @kIOHIDProductIDKey) == 0x09CC || usbIdFromDevice(d, @kIOHIDProductIDKey) == 0x05c4);
 }

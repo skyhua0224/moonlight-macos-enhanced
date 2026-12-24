@@ -96,6 +96,14 @@ SwitchCommonOutputPacket_t switchRumblePacket;
                 IOHIDDeviceSetReport(device, kIOHIDReportTypeOutput, rumble_packet[0], rumble_packet, sizeof(rumble_packet));
                 usleep(30000);
             }
+        } else if (isSteamController(device)) {
+            UInt8 rumble[STEAM_RUMBLE_REPORT_LENGTH];
+            steam_build_rumble(rumble, lowFreqMotor, highFreqMotor);
+            IOHIDDeviceSetReport(device, kIOHIDReportTypeOutput, rumble[0], rumble, sizeof(rumble));
+            if (lowFreqMotor != 0 || highFreqMotor != 0) {
+                usleep(STEAM_RUMBLE_RESEND_US);
+                dispatch_semaphore_signal(self.rumbleSemaphore);
+            }
         } else if (isPS4(device)) {
             UInt8 reportData[64];
             int size;

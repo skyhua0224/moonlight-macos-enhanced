@@ -21,6 +21,7 @@
 #include "Limelight.h"
 #include "Limelight-internal.h"
 #include "XboxHIDLayout.h"
+#include "SteamHIDLayout.h"
 
 #import <Carbon/Carbon.h>
 #import <IOKit/hid/IOHIDManager.h>
@@ -56,6 +57,9 @@
 @property (nonatomic) dispatch_queue_t rumbleQueue;
 @property (nonatomic, strong) NSDictionary *mappings;
 @property (nonatomic) IOHIDManagerRef hidManager;
+@property (nonatomic, strong, nullable) NSTimer *steamSettingsTimer;
+@property (nonatomic, strong, nullable) dispatch_queue_t steamSettingsQueue;
+@property (nonatomic) steam_state lastSteamState;
 @property (nonatomic, strong) Controller *controller;
 @property (nonatomic) BOOL gamepadMouseModeEnabled;
 @property (nonatomic) BOOL gamepadMouseModeLongPressMenuEnabled;
@@ -373,6 +377,10 @@ static inline BOOL isKingKong(IOHIDDeviceRef device) {
     UInt16 vendorId = usbIdFromDevice(device, @kIOHIDVendorIDKey);
     UInt16 productId = usbIdFromDevice(device, @kIOHIDProductIDKey);
     return vendorId == 0x045E && productId == 0x02e0;
+}
+
+static inline BOOL isSteamController(IOHIDDeviceRef device) {
+    return steam_is_controller(usbIdFromDevice(device, @kIOHIDVendorIDKey), usbIdFromDevice(device, @kIOHIDProductIDKey));
 }
 
 static inline BOOL isPlayStation(IOHIDDeviceRef device) {
