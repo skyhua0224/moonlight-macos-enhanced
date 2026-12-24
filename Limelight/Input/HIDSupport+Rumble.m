@@ -63,15 +63,18 @@ SwitchCommonOutputPacket_t switchRumblePacket;
 }
 
 - (void)runRumbleLoop {
+    BOOL steamRumbling = NO;
     while (YES) {
-        // wait for signal
-        dispatch_semaphore_wait(self.rumbleSemaphore, DISPATCH_TIME_FOREVER);
+        // wait for signal; a Steam Controller that is rumbling needs its report again before the motors stop
+        dispatch_semaphore_wait(self.rumbleSemaphore, steamRumbling ? dispatch_time(DISPATCH_TIME_NOW, STEAM_RUMBLE_RESEND_US * NSEC_PER_USEC) : DISPATCH_TIME_FOREVER);
+        steamRumbling = NO;
         
         if (self.closeRumble) {
             break;
         }
         
-        IOHIDDeviceRef device = [self getFirstDevice];
+        id steamDevice = self.steamRumbleDevice;
+        IOHIDDeviceRef device = steamDevice != nil ? (__bridge IOHIDDeviceRef)steamDevice : [self getFirstDevice];
         if (device == nil) {
             continue;
         }
@@ -96,6 +99,18 @@ SwitchCommonOutputPacket_t switchRumblePacket;
                 IOHIDDeviceSetReport(device, kIOHIDReportTypeOutput, rumble_packet[0], rumble_packet, sizeof(rumble_packet));
                 usleep(30000);
             }
+        } else if (isSteamController(device)) {
+            // Updates that queued up while the last report went out become one, with the latest values.
+            while (dispatch_semaphore_wait(self.rumbleSemaphore, DISPATCH_TIME_NOW) == 0) {}
+            if (self.closeRumble) {
+                break;
+            }
+            lowFreqMotor = self.nextLowFreqMotor;
+            highFreqMotor = self.nextHighFreqMotor;
+            UInt8 rumble[STEAM_RUMBLE_REPORT_LENGTH];
+            steam_build_rumble(rumble, lowFreqMotor, highFreqMotor);
+            IOHIDDeviceSetReport(device, kIOHIDReportTypeOutput, rumble[0], rumble, sizeof(rumble));
+            steamRumbling = lowFreqMotor != 0 || highFreqMotor != 0;
         } else if (isPS4(device)) {
             UInt8 reportData[64];
             int size;

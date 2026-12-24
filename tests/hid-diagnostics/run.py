@@ -24,6 +24,7 @@ root = Path(args.root)
 
 hid = (root / "Limelight/Input/HIDSupport.m").read_text()
 header = (root / "Limelight/Input/HIDSupport_Internal.h").read_text()
+steam_layout = (root / "Limelight/Input/SteamHIDLayout.h").read_text().replace("#pragma once\n", "")
 
 begin = hid.index("// ---- HID delivery diagnostics (#139)")
 end = hid.index("void myHIDCallback(")
@@ -46,7 +47,7 @@ void Log(LogLevel level, NSString *fmt, ...) {
     [gLog addObject:line];
 }
 
-''' + predicates + helpers + r'''
+''' + steam_layout + predicates + helpers + r'''
 static int failures = 0;
 #define CHECK(cond) do { if (!(cond)) { printf("    FAIL: %s\n", #cond); failures++; } } while (0)
 

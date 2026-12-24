@@ -67,6 +67,8 @@ typedef void (^HIDFreeMouseAbsoluteSyncHandler)(void);
 /// whether a DualSense is listed right now. A stream sets it once at start, so a DualSense that connects later does not
 /// switch the HID driver's pads off.
 @property(nonatomic) NSInteger controllerDriverOverride;
+/// The host asks for motion reports of one player's pad. Any thread.
+- (void)setMotionEventState:(unsigned short)controllerNumber motionType:(unsigned char)motionType reportRateHz:(unsigned short)reportRateHz;
 /// Opens the send gate for a real pad's first parsed value or report (runs hidTakesPadHandler first). Main thread only.
 - (void)markHIDGamepadReportSeen;
 /// What IOHIDManager delivered for the gamepad-class devices it matches, counted whether or not a parser knows the

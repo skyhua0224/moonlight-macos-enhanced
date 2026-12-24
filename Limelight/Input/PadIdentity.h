@@ -29,7 +29,8 @@ typedef enum {
   PAD_FAMILY_UNKNOWN = 0,
   PAD_FAMILY_XBOX,
   PAD_FAMILY_PLAYSTATION,
-  PAD_FAMILY_NINTENDO
+  PAD_FAMILY_NINTENDO,
+  PAD_FAMILY_STEAM
 } pad_family;
 
 // USB vendor ids of the three console makers.
