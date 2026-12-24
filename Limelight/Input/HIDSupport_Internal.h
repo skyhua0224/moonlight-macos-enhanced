@@ -70,7 +70,8 @@
 @property (nonatomic, strong, nullable) dispatch_queue_t steamSettingsQueue;
 @property (nonatomic) float steamGyroSensitivity;
 @property (atomic, strong, nullable) id steamRumbleDevice;  // the interface of the Steam Controller that last connected
-@property (nonatomic, strong) Controller *controller;
+// Atomic: runWithPadSlot: swaps it on the main thread for each report while the display tick reads it on its own.
+@property (atomic, strong) Controller *controller;
 @property (nonatomic) BOOL gamepadMouseModeEnabled;
 @property (nonatomic) BOOL gamepadMouseModeLongPressMenuEnabled;
 @property (nonatomic) BOOL gamepadMenuPressed;
