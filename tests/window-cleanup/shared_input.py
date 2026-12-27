@@ -73,6 +73,7 @@ typedef void *PML_INPUT_STREAM_CONTEXT;
 @property float mouseDeltaX, mouseDeltaY;
 @property int scrollEvents;
 @property Touchpad *precisionTouchpad;
+@property(copy) BOOL (^directTouchGCMouseButtonGate)(int, BOOL, NSTimeInterval);
 - (void)handleGCMouseScrollValueY:(float)value;
 - (void)registerMouseCallbacks:(GCMouse *)mouse;
 - (void)unregisterMouseCallbacks:(GCMouse *)mouse;

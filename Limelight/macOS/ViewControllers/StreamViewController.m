@@ -572,6 +572,20 @@ highFreqMotor:(unsigned short)highFreqMotor {
         if ([weakSelf isOurWindowTheWindowInNotiifcation:note]) {
             weakSelf.fullscreenTransitionInProgress = NO;
             [weakSelf logCurrentWindowStateWithContext:@"window-did-enter-fullscreen"];
+            if (weakSelf.pendingCloseWindowAfterFullscreenExit) {
+                // Disconnect raced entry. Leave only this Space, on the next turn.
+                NSUInteger token = weakSelf.fullscreenCloseToken;
+                __weak NSWindow *entered = note.object;
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    NSWindow *window = entered;
+                    if (weakSelf.pendingCloseWindowAfterFullscreenExit && weakSelf.fullscreenCloseToken == token && window &&
+                        window == weakSelf.view.window && !weakSelf.fullscreenTransitionInProgress &&
+                        (window.styleMask & NSWindowStyleMaskFullScreen)) {
+                        [window toggleFullScreen:weakSelf];
+                    }
+                });
+                return;
+            }
             [weakSelf requestStreamMenuEntrypointsVisibilityUpdate];
             if ([weakSelf isWindowInCurrentSpace]) {
                 if ([weakSelf isWindowFullscreen]) {

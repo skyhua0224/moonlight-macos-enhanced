@@ -662,7 +662,10 @@ static const NSTimeInterval MLStreamDisconnectCloseDeadlineSeconds = 0.8;
         [self uncaptureMouseWithCode:@"MUC302" reason:@"request-safe-close-window"];
 
         NSWindow *window = self.view.window;
-        if (!window) {
+        // The stop completion and the 0.8s deadline can both arrive during
+        // one Space animation. AppKit may already have cleared the fullscreen
+        // style bit. Only the exit continuation owns the close at this point.
+        if (!window || self.pendingCloseWindowAfterFullscreenExit) {
             return;
         }
 
@@ -670,15 +673,39 @@ static const NSTimeInterval MLStreamDisconnectCloseDeadlineSeconds = 0.8;
         window.alphaValue = 0.0;
         [self teardownStreamMenuEntrypointsForClosingWindow:window];
 
-        if ([self isWindowFullscreen]) {
-            if (!self.pendingCloseWindowAfterFullscreenExit) {
-                self.pendingCloseWindowAfterFullscreenExit = YES;
+        if ([self isWindowFullscreen] || self.fullscreenTransitionInProgress) {
+            self.pendingCloseWindowAfterFullscreenExit = YES;
+            // An exit failure can be retried on the very same window.
+            NSUInteger token = ++self.fullscreenCloseToken;
+            // Do not depend exclusively on didExit. A lost notification must
+            // not strand a transparent, mouse-inert client in Mission Control.
+            __weak NSWindow *closingWindow = window;
+            __weak typeof(self) weakSelf = self;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC),
+                           dispatch_get_main_queue(), ^{
+                __strong typeof(weakSelf) owner = weakSelf;
+                NSWindow *target = closingWindow;
+                if (!owner.pendingCloseWindowAfterFullscreenExit || owner.fullscreenCloseToken != token || !target ||
+                    target.contentViewController != owner || owner.presentationWindowController.window != target) {
+                    return;
+                }
+                if (target.styleMask & NSWindowStyleMaskFullScreen) {
+                    // A stuck Space must remain interactive, never force a
+                    // second toggle or close a window mid-transition.
+                    [owner windowDidFailToExitFullScreen:target];
+                    return;
+                }
+                owner.pendingCloseWindowAfterFullscreenExit = NO;
+                owner.fullscreenTransitionInProgress = NO;
+                [owner prepareStreamWindowForSafeClose:target];
+                [target close];
+            });
+            if (!self.fullscreenTransitionInProgress) {
                 [window toggleFullScreen:self];
             }
             return;
         }
 
-        self.pendingCloseWindowAfterFullscreenExit = NO;
         [self prepareStreamWindowForSafeClose:window];
         [window close];
     });
