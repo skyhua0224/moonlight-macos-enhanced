@@ -669,6 +669,8 @@ static const NSTimeInterval MLStreamDisconnectCloseDeadlineSeconds = 0.8;
             return;
         }
 
+        // An explicit retry supersedes the previous timeout.
+        self.closeOnLateFullscreenExitWindow = nil;
         window.ignoresMouseEvents = YES;
         window.alphaValue = 0.0;
         [self teardownStreamMenuEntrypointsForClosingWindow:window];
@@ -692,7 +694,7 @@ static const NSTimeInterval MLStreamDisconnectCloseDeadlineSeconds = 0.8;
                 if (target.styleMask & NSWindowStyleMaskFullScreen) {
                     // A stuck Space must remain interactive, never force a
                     // second toggle or close a window mid-transition.
-                    [owner windowDidFailToExitFullScreen:target];
+                    [owner recoverFullscreenClose:target timedOut:YES];
                     return;
                 }
                 owner.pendingCloseWindowAfterFullscreenExit = NO;
@@ -737,14 +739,22 @@ static const NSTimeInterval MLStreamDisconnectCloseDeadlineSeconds = 0.8;
 }
 
 - (void)windowDidFailToExitFullScreen:(NSWindow *)window {
+    [self recoverFullscreenClose:window timedOut:NO];
+}
+
+- (void)recoverFullscreenClose:(NSWindow *)window timedOut:(BOOL)timedOut {
     self.fullscreenTransitionInProgress = NO;
+    // A timeout still permits didExit to finish the close. A real failure
+    // cancels that intent, even if AppKit reports it after the timeout.
+    self.closeOnLateFullscreenExitWindow = timedOut ? window : nil;
     if (self.pendingCloseWindowAfterFullscreenExit) {
         // A failed native Space transition must never leave an invisible window.
         self.pendingCloseWindowAfterFullscreenExit = NO;
         window.ignoresMouseEvents = NO;
         window.alphaValue = 1.0;
         [window makeKeyAndOrderFront:nil];
-        Log(LOG_W, @"[window] Fullscreen exit failed while closing; window restored for retry");
+        Log(LOG_W, @"[window] Fullscreen exit %@ while closing; window restored for retry",
+            timedOut ? @"timed out" : @"failed");
     }
 }
 

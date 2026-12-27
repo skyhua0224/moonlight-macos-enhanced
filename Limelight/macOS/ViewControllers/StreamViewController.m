@@ -544,8 +544,10 @@ highFreqMotor:(unsigned short)highFreqMotor {
         if ([weakSelf isOurWindowTheWindowInNotiifcation:note]) {
             weakSelf.fullscreenTransitionInProgress = NO;
             [weakSelf logCurrentWindowStateWithContext:@"window-did-exit-fullscreen"];
-            if (weakSelf.pendingCloseWindowAfterFullscreenExit) {
+            if (weakSelf.pendingCloseWindowAfterFullscreenExit ||
+                (note.object && weakSelf.closeOnLateFullscreenExitWindow == note.object)) {
                 weakSelf.pendingCloseWindowAfterFullscreenExit = NO;
+                weakSelf.closeOnLateFullscreenExitWindow = nil;
                 [weakSelf requestSafeCloseOfStreamWindow];
                 return;
             }
@@ -1219,6 +1221,7 @@ highFreqMotor:(unsigned short)highFreqMotor {
     [self tearDownPresentationWindowObservers];
     [self allowDisplaySleep];
     self.pendingCloseWindowAfterFullscreenExit = NO;
+    self.closeOnLateFullscreenExitWindow = nil;
     self.presentationWindowController = nil;
 }
 

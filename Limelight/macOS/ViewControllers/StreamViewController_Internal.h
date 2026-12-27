@@ -580,6 +580,7 @@ static const NSTimeInterval MLStatsOverlayRefreshIntervalSec = 0.5;
 @property (nonatomic) BOOL fullscreenTransitionInProgress;
 @property (nonatomic) BOOL streamMenuEntrypointsUpdateScheduled;
 @property (nonatomic) BOOL pendingCloseWindowAfterFullscreenExit;
+@property (nonatomic, weak) NSWindow *closeOnLateFullscreenExitWindow;
 @property (nonatomic) NSUInteger fullscreenCloseToken;
 @property (nonatomic) NSUInteger pendingMouseCaptureRetryToken;
 @property (nonatomic) BOOL pendingMouseUncaptureAfterButtonsReleased;
@@ -850,6 +851,7 @@ static const NSTimeInterval MLStatsOverlayRefreshIntervalSec = 0.5;
 - (void)tearDownPresentationWindowObservers;
 - (void)finishClosingStreamWindow:(NSWindow *)window;
 - (void)requestSafeCloseOfStreamWindow;
+- (void)recoverFullscreenClose:(NSWindow *)window timedOut:(BOOL)timedOut;
 - (void)closeWindowFromMainQueueWithMessage:(NSString *)message;
 @end
 
