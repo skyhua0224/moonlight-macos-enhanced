@@ -9,8 +9,10 @@ They verify ownership-cycle release, stale-entry removal, a close continuation a
 notifications, and restoring an interactive window if fullscreen exit fails.
 The model drains main-queue callbacks and timeouts separately. It covers
 disconnect during entry, repeated close requests before the exit notification,
-a missing exit notification, a retry on the same window and stale callbacks
-after closure or presentation replacement.
+a missing or late exit notification, an explicit retry on the same window,
+and stale callbacks after closure or presentation replacement. A timeout
+restores input while still accepting a late exit. A definitive AppKit failure
+cancels that close intent.
 The shared-input checks execute the production GCMouse registration and removal
 methods on fake devices. They cover stale-owner cleanup, movement/buttons/scroll,
 owned and repeated cleanup, driver refresh, and owner lifetime. The AWDL check

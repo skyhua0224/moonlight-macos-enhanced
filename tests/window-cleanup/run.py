@@ -79,6 +79,7 @@ static FakeApp *NSApp;
 @property id<TestHID> hidSupport;
 @property NSWindowController *presentationWindowController;
 @property BOOL pendingCloseWindowAfterFullscreenExit;
+@property(weak) NSWindow *closeOnLateFullscreenExitWindow;
 @property NSUInteger fullscreenCloseToken;
 @property BOOL fullscreenTransitionInProgress;
 @property BOOL stopped;
@@ -97,6 +98,7 @@ static FakeApp *NSApp;
 - (void)requestSafeCloseOfStreamWindow;
 - (void)tearDownPresentationWindowObservers;
 - (void)windowDidFailToExitFullScreen:(NSWindow *)window;
+- (void)recoverFullscreenClose:(NSWindow *)window timedOut:(BOOL)timedOut;
 @end
 @interface ClientWindow : NSWindow
 @end
@@ -124,6 +126,12 @@ static ClientWindow *create(StreamViewController **out) {
  wc.window=window;window.windowController=wc;window.contentViewController=c;c.presentationWindowController=wc;c.testWindow=window;
  window.visible=YES;window.alphaValue=1;*out=c;return window;
 }
+static void observeExit(StreamViewController *c) {
+ __weak StreamViewController *weakSelf=c;
+ c.windowDidExitFullScreenNotification=[[NSNotificationCenter defaultCenter] addObserverForName:@"didExit" object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+'''+continuation+r'''
+ }];
+}
 int main(void) { @autoreleasepool {
  NSApp=[FakeApp new];
  nextTurn=[NSMutableArray array];timeouts=[NSMutableArray array];
@@ -140,10 +148,7 @@ int main(void) { @autoreleasepool {
  [c requestSafeCloseOfStreamWindow];drain(nextTurn);
  assert(window.toggles==1);
  c.fullscreenTransitionInProgress=YES;
- __weak StreamViewController *weakSelf=c;
- c.windowDidExitFullScreenNotification=[[NSNotificationCenter defaultCenter] addObserverForName:@"didExit" object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
-'''+continuation+r'''
- }];
+ observeExit(c);
  // Network stop occurs before AppKit reports exit from the native fullscreen Space.
  [c beginStopStreamIfNeededWithReason:@"disconnect"];
  [[NSNotificationCenter defaultCenter] postNotificationName:@"didExit" object:live];assert(c.closeContinuations==0);
@@ -174,9 +179,37 @@ int main(void) { @autoreleasepool {
  assert(w.closes==1 && !w.visible && !owner.presentationWindowController);
  // A slow exit that is still fullscreen recovers normal mouse input.
  w=create(&owner);w.styleMask=NSWindowStyleMaskFullScreen;
+ observeExit(owner);
  [owner requestSafeCloseOfStreamWindow];drain(nextTurn);drain(timeouts);
  assert(w.visible && w.alphaValue==1 && !w.ignoresMouseEvents && !owner.pendingCloseWindowAfterFullscreenExit);
+ // A timeout isn't a definitive failure. The original exit may still finish.
+ [[NSNotificationCenter defaultCenter] postNotificationName:@"didExit" object:live];drain(nextTurn);
+ assert(w.visible && !w.closes && w.toggles==1);
+ w.styleMask=0;
+ [[NSNotificationCenter defaultCenter] postNotificationName:@"didExit" object:w];
+ [[NSNotificationCenter defaultCenter] postNotificationName:@"didExit" object:w];
+ drain(nextTurn);
+ assert(w.closes==1 && !w.visible && w.toggles==1);
+ // Recovery must also allow an explicit retry without waiting for didExit.
+ w=create(&owner);w.styleMask=NSWindowStyleMaskFullScreen;
+ observeExit(owner);
+ [owner requestSafeCloseOfStreamWindow];drain(nextTurn);drain(timeouts);
+ [owner requestSafeCloseOfStreamWindow];drain(nextTurn);
+ assert(w.toggles==2 && owner.pendingCloseWindowAfterFullscreenExit);
+ w.styleMask=0;
+ [[NSNotificationCenter defaultCenter] postNotificationName:@"didExit" object:w];
+ drain(nextTurn);drain(timeouts);drain(nextTurn);
+ assert(w.closes==1 && !w.visible);
+ // A real failure after timeout cancels the old intent, even on this window.
+ w=create(&owner);w.styleMask=NSWindowStyleMaskFullScreen;
+ observeExit(owner);
+ [owner requestSafeCloseOfStreamWindow];drain(nextTurn);drain(timeouts);
+ [owner windowDidFailToExitFullScreen:w];
+ w.styleMask=0;
+ [[NSNotificationCenter defaultCenter] postNotificationName:@"didExit" object:w];drain(nextTurn);
+ assert(!w.closes && w.visible && !w.ignoresMouseEvents);
  [w close];
+ puts("PASS: late exit after timeout, explicit retry and definitive exit failure");
  // A failed exit may be retried on the same presentation. Its earlier
  // timeout must not settle the second request, even if the style bit cleared.
  w=create(&owner);w.styleMask=NSWindowStyleMaskFullScreen;
