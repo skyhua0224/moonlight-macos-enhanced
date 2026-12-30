@@ -39,6 +39,9 @@ def extract(source, signature):
 
 methods = '\n'.join(extract(pointer, s) for s in (
     '- (void)invalidatePendingFreeMouseMotion',
+    '- (void)setFreeMousePointerActive:',
+    '- (void)invalidateFreeMouseLivePointerMap',
+    '- (BOOL)readFreeMouseAt:',
     '- (void)updateFreeMouseVideoSize:',
     '- (BOOL)absoluteMousePayloadForViewPoint:',
     '- (void)dispatchPendingCoalescedAbsolutePointerPosition',
@@ -66,6 +69,7 @@ program = r'''#import <Cocoa/Cocoa.h>
 #define HIDInvalidateCoreHIDFreeMouseAbsoluteSync(s) ((void)0)
 #import <GameController/GameController.h>
 #include <assert.h>
+#include <unistd.h>
 
 enum { BUTTON_LEFT = 1, BUTTON_MIDDLE = 2, BUTTON_RIGHT = 3, BUTTON_X1 = 4, BUTTON_X2 = 5 };
 enum { BUTTON_ACTION_PRESS = 0x07, BUTTON_ACTION_RELEASE = 0x08 };
@@ -86,8 +90,10 @@ static void LiSendMouseButtonEventCtx(PML_INPUT_STREAM_CONTEXT ctx, char action,
     [sentLock unlock];
 }
 
+static uint64_t arrived;
 static uint64_t LiGetMillis(void) { return 0; }
 static void LiSendMousePositionEventCtx(PML_INPUT_STREAM_CONTEXT ctx, short x, short y, short w, short h) {
+    arrived = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     [sentLock lock];
     [sent addObject:[NSString stringWithFormat:@"%d,%d/%d,%d", x, y, w, h]];
     [sentLock unlock];
@@ -217,9 +223,35 @@ static NSString *drainSent(HIDSupport *hid) {
     return joined;
 }
 
+static int compareTime(const void *a, const void *b) {
+    uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+    return (x > y) - (x < y);
+}
+
 int main(void) { @autoreleasepool {
     sent = [NSMutableArray array];
     sentLock = [NSLock new];
+    if (getenv("MEASURE")) {
+        HIDSupport *hid = [HIDSupport new];
+        [hid setFreeMousePointerActive:YES];
+        CGPoint pos;
+        assert(HIDReadGlobalPointerLocation(&pos));
+        uint64_t elapsed[1000];
+        for (int i = 0; i < 1000; ++i) {
+            // Move the fixture origin, never the system cursor.
+            usleep(1000);
+            double now = NSProcessInfo.processInfo.systemUptime;
+            *[hid freeMouseLivePointerMapState] = MLLivePointerMapCalibrate(pos.x, pos.y, 100 + i, 500, NO, 1600, 1000, now);
+            uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+            @synchronized (hid.freeMousePointerLock) { assert([hid readFreeMouseAt:now motion:YES]); }
+            dispatch_sync(hid.inputQueue, ^{});
+            assert(arrived >= start);
+            elapsed[i] = arrived - start;
+        }
+        drainSent(hid);
+        qsort(elapsed, 1000, sizeof(uint64_t), compareTime);
+        printf("Quartz trigger to input recorder n=1000 us p50 %.2f p99 %.2f\n", elapsed[500]/1000., elapsed[990]/1000.);
+    }
     {
         HIDSupport *hid = [HIDSupport new];
         NSSize size = NSMakeSize(100, 100);
@@ -240,7 +272,7 @@ int main(void) { @autoreleasepool {
     }
     {
         HIDSupport *hid = [HIDSupport new];
-        hid.freeMouseSamplingActive = YES;
+        [hid setFreeMousePointerActive:YES];
         [hid updateFreeMouseVideoSize:CGSizeMake(1920, 1080) stretch:NO];
         NSSize size = NSMakeSize(1600, 1000);
         [hid sendAbsoluteMousePositionForViewPoint:NSMakePoint(0, 950) referenceSize:size clampToBounds:YES];

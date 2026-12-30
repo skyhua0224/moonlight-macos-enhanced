@@ -8,4 +8,9 @@ ${CC:-cc} -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined \
 status=0
 "$out" || status=$?
 rm -rf "$out" "$out.dSYM"
-exit $status
+[ "$status" = 0 ] || exit "$status"
+if [ "${MEASURE:-0}" = 1 ]; then
+    clang -O2 -I"$root/Limelight/Input" -framework CoreGraphics -framework CoreFoundation -o "$out" "$dir/measure.m"
+    "$out"
+    rm -f "$out"
+fi
