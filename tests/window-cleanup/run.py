@@ -238,7 +238,6 @@ int main(void) { @autoreleasepool {
  drain(timeouts);
  assert(!w.closes && !newWindow.closes && newWindow.alphaValue==1);
  owner.presentationWindowController=original;[w close];[newWindow close];
- // Disconnect during fullscreen entry waits until AppKit reports entry.
  // A cleared style bit is not proof that a slow Space animation finished.
  w=create(&owner);observeExit(owner);owner.fullscreenTransitionInProgress=YES;
  [owner requestSafeCloseOfStreamWindow];drain(nextTurn);drain(timeouts);
@@ -254,6 +253,16 @@ int main(void) { @autoreleasepool {
   assert(w.closes==1 && !w.toggles);drain(timeouts);assert(w.closes==1);
  }
  puts("PASS: slow Space transition, failed entry before and after timeout");
+ // Entry may complete after the timeout restored interaction.
+ w=create(&owner);observeExit(owner);owner.fullscreenTransitionInProgress=YES;
+ [owner requestSafeCloseOfStreamWindow];drain(nextTurn);drain(timeouts);
+ w.styleMask=NSWindowStyleMaskFullScreen;
+ [owner didEnter:[NSNotification notificationWithName:@"didEnter" object:w]];drain(nextTurn);
+ assert(w.toggles==1 && !w.closes);
+ w.styleMask=0;
+ [[NSNotificationCenter defaultCenter] postNotificationName:@"didExit" object:w];drain(nextTurn);drain(timeouts);
+ assert(w.closes==1);
+ // Disconnect during fullscreen entry waits until AppKit reports entry.
  w=create(&owner);owner.fullscreenTransitionInProgress=YES;
  [owner requestSafeCloseOfStreamWindow];drain(nextTurn);
  assert(!w.toggles && !w.closes);

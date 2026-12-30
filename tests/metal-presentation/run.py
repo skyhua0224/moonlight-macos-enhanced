@@ -26,3 +26,8 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(['clang', '-std=c11', '-Wall', '-Werror', '-I', root / 'Stream',
                     Path(__file__).with_name('clock.c'), '-o', exe], check=True)
     subprocess.run([exe], check=True)
+    print('Compiling callbacks.m with clang -fobjc-arc')
+    subprocess.run(['clang', '-fobjc-arc', '-Wall', '-Werror', '-I', root / 'Stream',
+                    Path(__file__).with_name('callbacks.m'), '-framework', 'Foundation',
+                    '-framework', 'QuartzCore', '-o', exe], check=True)
+    subprocess.run([exe], check=True)
