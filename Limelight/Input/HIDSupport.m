@@ -466,6 +466,7 @@ static short HIDVirtualKeyForTypedCharacter(UniChar character) {
 
 - (void)setInputContext:(void *)inputContext {
     _inputContext = inputContext;
+    dispatch_async(dispatch_get_main_queue(), ^{ [self sendSteamSettings]; });
     [self syncScrollTraceDiagnosticsPreferenceToInputContext];
 }
 
@@ -992,6 +993,7 @@ static int HIDPadFamilyOfDevice(IOHIDDeviceRef device) {
 - (void)retirePadSlot:(HIDPadSlot *)gone {
     if (gone.steamRumbleTimer) dispatch_source_cancel(gone.steamRumbleTimer);
     gone.steamRumbleTimer = nil;
+    gone.steamWrite = nil;
     if (self.mouseOwner == gone.controller) {
         self.mouseOwner = nil;
         [self setGamepadMouseModeActive:NO];
@@ -2533,12 +2535,13 @@ static void HIDSendSteamExtras(HIDSupport *self, HIDPadSlot *pad, const steam_st
 
 static void HIDHandleSteamReport(HIDSupport *self, IOHIDDeviceRef device, const uint8_t *report, CFIndex length) {
     HIDPadSlot *pad = self.currentPad;
-    if (pad == nil || length <= 0) return;
+    if (pad == nil || length <= 0 || self.steamSleeping) return;
     if (steam_is_puck(usbIdFromDevice(device, @kIOHIDProductIDKey))) {
         const steam_wireless wireless = steam_parse_wireless(report, (size_t)length);
         if (wireless != STEAM_WIRELESS_NONE) Log(LOG_I, @"[controller-hid] Steam Controller puck: %s", wireless == STEAM_WIRELESS_CONNECT ? "connected" : "disconnected");
         if (wireless == STEAM_WIRELESS_DISCONNECT) {
             [self resetSteamPad:pad];
+            [self sendSteamSettings];
             return;
         }
     }
@@ -2830,7 +2833,7 @@ void myHIDDeviceMatchingCallback(void * _Nullable        context,
     if (isXbox(device)) (void)HIDXboxPadStateFor(device, NO);
     else if (isKingKong(device)) (void)HIDXboxPadStateFor(device, YES);
     (void)[self padSlotForDevice:device];
-    if (isSteamController(device)) [self startSteamSettingsTimer];
+    if (isSteamController(device)) [self sendSteamSettings];
     [self rumbleSync];
 }
 
@@ -2853,6 +2856,7 @@ void myHIDDeviceRemovalCallback(void * _Nullable        context,
     // The pad that went away frees its own number and its own virtual pad on the host; the others stay.
     HIDPadSlot *gone = [self takePadSlotForDevice:device];
     if (gone != nil) [self retirePadSlot:gone];
+    if (gone.family == PAD_FAMILY_STEAM) [self sendSteamSettings];
 }
 
 
@@ -3040,17 +3044,6 @@ void myHIDDeviceRemovalCallback(void * _Nullable        context,
             self.hidGamepadReportSeen ? 1 : 0];
 }
 
-// Turns off the Steam Controller's own mouse and keyboard, and keeps them off for as long as the manager runs.
-- (void)startSteamSettingsTimer {
-    [self sendSteamSettings];
-    if (self.steamSettingsTimer != nil) return;
-    __weak HIDSupport *weakSelf = self;
-    self.steamSettingsTimer = [NSTimer timerWithTimeInterval:STEAM_SETTINGS_INTERVAL_SECONDS repeats:YES block:^(NSTimer *timer) {
-        [weakSelf sendSteamSettings];
-    }];
-    [[NSRunLoop mainRunLoop] addTimer:self.steamSettingsTimer forMode:NSRunLoopCommonModes];
-}
-
 // The trackpads and the motion sensors make the host emulate a PlayStation pad, which changes what a game shows. They are
 // announced only when that is the host controller type the user chose.
 - (void)describeSteamPad:(HIDPadSlot *)pad wireType:(unsigned *)wireType buttons:(uint32_t *)buttons capabilities:(uint16_t *)capabilities {
@@ -3101,28 +3094,10 @@ void myHIDDeviceRemovalCallback(void * _Nullable        context,
     pad.gyroRateHz = pad.accelRateHz = 0;
 }
 
-- (void)sendSteamSettings {
-    if (self.hidManager == NULL || self.controllerDriver != 0) return;
-    if (self.steamSettingsQueue == nil) self.steamSettingsQueue = dispatch_queue_create("steamSettingsQueue", nil);
-    NSSet *devices = CFBridgingRelease(IOHIDManagerCopyDevices(self.hidManager));
-    for (id object in devices) {
-        IOHIDDeviceRef device = (__bridge IOHIDDeviceRef)object;
-        if (!isSteamController(device)) continue;
-        HIDPadSlot *slot = [self padSlotForDevice:device];
-        // An interface of a puck with no controller behind it has nobody to answer.
-        if (!slot.reportSeen && steam_is_puck(usbIdFromDevice(device, @kIOHIDProductIDKey))) continue;
-        const steam_imu imu = !slot.steamExtras ? STEAM_IMU_KEEP : slot.gyroRateHz > 0 || slot.accelRateHz > 0 ? STEAM_IMU_ON : STEAM_IMU_OFF;
-        // Over Bluetooth the call waits for the controller, so it stays off the main thread.
-        dispatch_async(self.steamSettingsQueue, ^{
-            uint8_t report[STEAM_SETTINGS_REPORT_LENGTH];
-            steam_build_settings(report, imu);
-            const IOReturn result = IOHIDDeviceSetReport((__bridge IOHIDDeviceRef)object, kIOHIDReportTypeFeature, report[0], report, sizeof(report));
-            if (result != kIOReturnSuccess) Log(LOG_W, @"[controller-hid] Steam Controller settings report failed: 0x%x", (unsigned)result);
-        });
-    }
-}
-
 - (void)setupHidManager {
+    NSNotificationCenter *workspace = NSWorkspace.sharedWorkspace.notificationCenter;
+    for (NSNotificationName name in @[NSWorkspaceWillSleepNotification, NSWorkspaceDidWakeNotification])
+        [workspace addObserver:self selector:@selector(steamPowerChanged:) name:name object:nil];
     // Asked before the open: the open itself requests access on the process's behalf when it was never decided (IOHIDLib.h).
     const IOHIDAccessType listenAccess = IOHIDCheckAccess(kIOHIDRequestTypeListenEvent);
     self.hidManager = IOHIDManagerCreate(kCFAllocatorDefault, kIOHIDOptionsTypeNone);
@@ -3187,11 +3162,15 @@ void myHIDDeviceRemovalCallback(void * _Nullable        context,
 }
 
 - (void)tearDownHidManagerOnMainThread {
+    NSNotificationCenter *workspace = NSWorkspace.sharedWorkspace.notificationCenter;
+    for (NSNotificationName name in @[NSWorkspaceWillSleepNotification, NSWorkspaceDidWakeNotification])
+        [workspace removeObserver:self name:name object:nil];
     [self.steamSettingsTimer invalidate];
     self.steamSettingsTimer = nil;
     for (HIDPadSlot *slot in self.padSlots) {
         if (slot.steamRumbleTimer) dispatch_source_cancel(slot.steamRumbleTimer);
         slot.steamRumbleTimer = nil;
+        slot.steamWrite = nil;
     }
     [self.gamepadMenuTimer invalidate];
     self.gamepadMenuTimer = nil;

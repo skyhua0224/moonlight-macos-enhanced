@@ -50,6 +50,8 @@ region = region.replace("IOHIDElementGetLogicalMin(element)", "fakeMin(element)"
 region = region.replace("CFAbsoluteTimeGetCurrent()", "gNow")
 
 methods = []
+settings = root / 'Limelight/Input/HIDSupport+SteamSettings.m'
+methods.append(extract_block(settings.read_text(), '- (BOOL)needsSteamSettings:'))
 rumble = (root / 'Limelight/Input/HIDSupport+Rumble.m').read_text()
 methods.append(extract_block(rumble, '- (void)routeRumbleForPlayer:'))
 for signature in ("- (void)markHIDGamepadReportSeen", "- (HIDPadSlot *)padSlotForDevice:", "- (HIDPadSlot *)takePadSlotForDevice:",
@@ -220,6 +222,7 @@ static unsigned gButtonUnion, gPhysicalUnion;
 @property (nonatomic) BOOL steamExtras;      // announced with a touchpad, and motion when it is on
 @property (nonatomic) steam_state steamState;
 @property (nonatomic, strong) dispatch_source_t steamRumbleTimer;
+@property (nonatomic, strong) NSObject *steamWrite;
 @property (nonatomic) unsigned steamTouches; // bit 0 left trackpad, bit 1 right one: contacts the host holds
 @property (nonatomic) unsigned short gyroRateHz;
 @property (nonatomic) unsigned short accelRateHz;
@@ -231,6 +234,9 @@ static unsigned gButtonUnion, gPhysicalUnion;
 @end
 
 @interface HIDSupport : NSObject
+@property (nonatomic) void *inputContext;
+@property (nonatomic) BOOL steamSleeping;
+- (BOOL)needsSteamSettings:(HIDPadSlot *)slot;
 @property (nonatomic, strong) NSMutableArray<HIDPadSlot *> *padSlots;
 @property (nonatomic, strong) HIDPadSlot *currentPad;
 @property (nonatomic, strong) Controller *controller;
@@ -514,6 +520,25 @@ int main(void) {
             report(s, gone, 2);
             [s routeRumbleForPlayer:0 low:5 high:6];
             CHECK(s.legacyWrites == 1 && !s.rumbleTarget);
+        }
+
+        s = fresh(0);
+        FakeDevice usb = {.vid = 0x28DE, .pid = 0x1302};
+        FakeDevice receiver = {.vid = 0x28DE, .pid = 0x1305};
+        HIDPadSlot *direct = [s padSlotForDevice:(IOHIDDeviceRef)&usb];
+        HIDPadSlot *wireless = [s padSlotForDevice:(IOHIDDeviceRef)&receiver];
+        {
+            CHECK(![s needsSteamSettings:direct]);
+            s.inputContext = (__bridge void *)s;
+            CHECK([s needsSteamSettings:direct] && ![s needsSteamSettings:wireless]);
+            wireless.reportSeen = YES;
+            CHECK([s needsSteamSettings:wireless]);
+            s.steamSleeping = YES;
+            CHECK(![s needsSteamSettings:direct] && ![s needsSteamSettings:wireless]);
+            s.steamSleeping = NO;
+            CHECK([s needsSteamSettings:direct]);
+            s.controllerDriver = 1;
+            CHECK(![s needsSteamSettings:direct]);
         }
 
         printf("Two Steam Controllers, and a report that swaps buttons:\n");

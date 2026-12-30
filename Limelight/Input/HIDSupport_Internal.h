@@ -46,6 +46,7 @@
 @property (nonatomic) steam_state steamState;
 @property (nonatomic, strong, nullable) dispatch_source_t steamRumbleTimer;
 @property (atomic) uint32_t steamMotors;
+@property (nonatomic, strong, nullable) NSObject *steamWrite;
 @property (nonatomic) unsigned steamTouches; // bit 0 left trackpad, bit 1 right one: contacts the host holds
 @property (nonatomic) unsigned short gyroRateHz;
 @property (nonatomic) unsigned short accelRateHz;
@@ -69,6 +70,7 @@
 @property (nonatomic, strong) NSDictionary *mappings;
 @property (nonatomic) IOHIDManagerRef hidManager;
 @property (nonatomic, strong, nullable) NSTimer *steamSettingsTimer;
+@property (nonatomic) BOOL steamSleeping;
 @property (nonatomic, strong, nullable) dispatch_queue_t steamSettingsQueue;
 @property (nonatomic) float steamGyroSensitivity;
 @property (atomic, strong) Controller *controller;
@@ -211,6 +213,7 @@
 - (BOOL)assignPlayerForPad:(HIDPadSlot *)pad;
 - (xbox_stick_shaping)xboxStickShapingForRightStick:(BOOL)right;
 - (void)runWithPadSlot:(HIDPadSlot *)slot body:(void (^)(void))body;
+- (void)resetSteamPad:(HIDPadSlot *)pad;
 - (unsigned)hidActiveMaskFor:(HIDPadSlot *)slot;
 - (void)updateGamepadMenuGesture;
 - (void)setGamepadMouseModeActive:(BOOL)active;
@@ -279,6 +282,11 @@
                            momentumPhase:(NSEventPhase)momentumPhase
                               dispatchedX:(short)dispatchedX
                               dispatchedY:(short)dispatchedY;
+@end
+
+@interface HIDSupport (SteamSettings)
+- (void)sendSteamSettings;
+- (void)steamPowerChanged:(NSNotification *)notification;
 @end
 
 @interface HIDSupport (PointerInternal)

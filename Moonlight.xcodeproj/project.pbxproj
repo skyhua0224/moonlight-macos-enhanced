@@ -189,6 +189,7 @@
 				Input/HIDSupport.m,
 				"Input/HIDSupport+Pointer.m",
 				"Input/HIDSupport+Rumble.m",
+				"Input/HIDSupport+SteamSettings.m",
 				"Input/HIDSupport+Scroll.m",
 				Input/Ticks.m,
 				Stream/MLAV1SoftwareDecoder.m,
