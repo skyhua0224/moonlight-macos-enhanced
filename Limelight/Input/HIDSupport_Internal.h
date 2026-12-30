@@ -57,6 +57,9 @@
 @property (nonatomic, strong) NSDictionary *mappings;
 @property (nonatomic) IOHIDManagerRef hidManager;
 @property (nonatomic, strong) Controller *controller;
+@property (atomic) NSPoint mouseStick;
+@property (nonatomic, weak) Controller *mouseOwner;
+@property (nonatomic, weak) Controller *menuOwner;
 @property (nonatomic) BOOL gamepadMouseModeEnabled;
 @property (nonatomic) BOOL gamepadMouseModeLongPressMenuEnabled;
 @property (nonatomic) BOOL gamepadMenuPressed;

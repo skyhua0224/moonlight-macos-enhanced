@@ -81,7 +81,7 @@ typedef void (^HIDFreeMouseAbsoluteSyncHandler)(void);
 - (NSString *)hidDiagnosticSummary;
 @property(nonatomic, copy) uint64_t (^controllerShortcutHandler)(unsigned short, uint32_t);
 - (void)refreshControllerShortcutOutput;
-- (void)toggleControllerMouseMode;
+- (void)toggleControllerMouseModeForPlayer:(unsigned short)player;
 @property(atomic) TemporaryHost *host;
 @property(nonatomic, assign) void *inputContext;
 @property(nonatomic, copy) HIDFreeMouseAbsoluteSyncHandler freeMouseAbsoluteSyncHandler;

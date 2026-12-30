@@ -183,6 +183,8 @@ FAMILY_FN_HERE
 @property (nonatomic, strong) NSMutableArray<HIDPadSlot *> *padSlots;
 @property (nonatomic, strong) HIDPadSlot *currentPad;
 @property (nonatomic, strong) Controller *controller;
+@property (atomic) NSPoint mouseStick;
+@property (nonatomic, weak) Controller *mouseOwner, *menuOwner;
 @property (nonatomic) uint32_t controllerShortcutPhysicalButtons;
 @property (nonatomic) NSInteger controllerDriver;
 @property (atomic) BOOL hidGamepadReportSeen;
@@ -376,15 +378,17 @@ int main(void) {
         deliver(s, &seriesA, &stick, kHIDPage_GenericDesktop, 0x32, 65535);   // pad A's right stick, held
         deliver(s, &seriesA, &stick, kHIDPage_GenericDesktop, 0x35, 32768);
         before = gStateCount;
+        s.menuOwner = s.padSlots.firstObject.controller;
         [s setGamepadMouseModeActive:YES];
         CHECK(gStateCount == before + 2);                                      // both pads let go
         for (int player = 0; player < 2; player++) {
             State released = lastStateOf(player);
             CHECK(released.player == player && released.buttons == 0 && released.rx == 0 && released.mask == 0x3);
         }
-        CHECK(s.controller.lastRightStickX == 32767);                          // the display tick reads the held stick here
+        press(s, &seriesB, 2, 0);
+        CHECK(s.mouseStick.x == 32767);
         myHIDDeviceRemovalCallback((__bridge void *)s, 0, NULL, (IOHIDDeviceRef)&seriesA);
-        CHECK(s.controller.lastRightStickX == 0);                              // and the pointer stops with the pad
+        CHECK(s.mouseStick.x == 0);
 
         printf(failures ? "FAIL: %d check(s) failed\n" : "PASS: hid pad identity\n", failures);
     }

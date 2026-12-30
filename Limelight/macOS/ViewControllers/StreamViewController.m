@@ -755,7 +755,8 @@ highFreqMotor:(unsigned short)highFreqMotor {
 - (void)handleControllerShortcutAction:(NSString *)action player:(unsigned short)player {
     if (!self.controllerShortcutRuntime.active || self.stopStreamInProgress) return;
     if ([action isEqualToString:@"toggleGamepadMouseMode"]) {
-        if (player >= CONTROLLER_SHORTCUT_HID_PLAYER_BASE || self.controllerSupport == nil) [self.hidSupport toggleControllerMouseMode];
+        if (player >= CONTROLLER_SHORTCUT_HID_PLAYER_BASE || self.controllerSupport == nil)
+            [self.hidSupport toggleControllerMouseModeForPlayer:player >= CONTROLLER_SHORTCUT_HID_PLAYER_BASE ? player - CONTROLLER_SHORTCUT_HID_PLAYER_BASE : player];
         else [self.controllerSupport toggleControllerMouseModeForPlayer:player];
     } else if ([action isEqualToString:@"toggleFullscreen"]) {
         if ([self isWindowFullscreen]) [self switchToWindowedMode:nil];

@@ -1008,9 +1008,7 @@ static int HIDPadFamilyOfDevice(IOHIDDeviceRef device) {
     base.isMouseMode = pad.isMouseMode;
     base.lastMouseModeButtonFlags = pad.lastMouseModeButtonFlags;
     base.menuGesture = pad.menuGesture;
-    // The display tick moves the pointer from the base controller in gamepad-mouse mode: it follows the pad that spoke last.
-    base.lastRightStickX = pad.lastRightStickX;
-    base.lastRightStickY = pad.lastRightStickY;
+    if (self.mouseOwner == pad) self.mouseStick = NSMakePoint(pad.lastRightStickX, pad.lastRightStickY);
 }
 
 // The pad's player number, taken on its first send. NO when none is free.
@@ -2709,6 +2707,7 @@ void myHIDDeviceRemovalCallback(void * _Nullable        context,
     // The pad that went away frees its own number and its own virtual pad on the host; the others stay.
     HIDPadSlot *gone = [self takePadSlotForDevice:device];
     if (gone != nil) self.controller.lastRightStickX = self.controller.lastRightStickY = 0;  // a held stick must not keep moving the pointer
+    if (gone && self.mouseOwner == gone.controller) [self setGamepadMouseModeActive:NO];
     if (gone != nil && gone.player >= 0) {
         const int player = gone.player;
         if (self.hidPadReleaseHandler != nil) self.hidPadReleaseHandler(player);
@@ -2752,7 +2751,14 @@ void myHIDDeviceRemovalCallback(void * _Nullable        context,
     // send gamepad packets unless HID owns gamepad input.
     if (self.controllerDriver == 0) [self sendControllerEvent];
 }
-- (void)toggleControllerMouseMode { [self setGamepadMouseModeActive:!self.controller.isMouseMode]; }
+- (void)toggleControllerMouseModeForPlayer:(unsigned short)player {
+    for (HIDPadSlot *slot in self.padSlots) {
+        if (slot.player != player) continue;
+        self.menuOwner = slot.controller;
+        [self setGamepadMouseModeActive:!self.controller.isMouseMode];
+        return;
+    }
+}
 
 
 - (void)setGamepadMouseModeActive:(BOOL)active {
@@ -2777,6 +2783,9 @@ void myHIDDeviceRemovalCallback(void * _Nullable        context,
                 LiSendMultiControllerEventCtx(input, player.shortValue, activeMask, 0, 0, 0, 0, 0, 0, 0);
         });
     }
+    self.mouseOwner = active ? (self.menuOwner ?: self.currentPad.controller) : nil;
+    Controller *owner = self.mouseOwner;
+    self.mouseStick = NSMakePoint(owner.lastRightStickX, owner.lastRightStickY);
     self.controller.isMouseMode = active;
     self.controller.lastMouseModeButtonFlags = 0;
     if (!active) self.controller.lastButtonFlags |= heldMouseButtons & (A_FLAG | B_FLAG);
@@ -2826,6 +2835,7 @@ void myHIDDeviceRemovalCallback(void * _Nullable        context,
     uint64_t routing = [self evaluateControllerShortcuts];
     if (ControllerShortcutProtocolMask(ControllerShortcutRouteConsumed(routing)) & flag) set = NO;
     if (flag == PLAY_FLAG) {
+        if (set) self.menuOwner = self.controller;
         self.gamepadMenuPressed = set;
         [self updateGamepadMenuGesture];
         set = set && !self.controller.menuGesture.consumed;
@@ -2833,6 +2843,7 @@ void myHIDDeviceRemovalCallback(void * _Nullable        context,
     
     // Mouse Click Logic
     if (self.controller.isMouseMode) {
+        if (self.controller != self.mouseOwner) return;
         if (flag == A_FLAG) {
             // Left Click
             BOOL wasPressed = (self.controller.lastMouseModeButtonFlags & A_FLAG) != 0;
