@@ -1,3 +1,3 @@
 能力行号	Slot	在用Module	可互换Module	各系统Backend	Adapter	标准文档键	操作系统文档键	软件官方文档键	最强对手与版本	我们现在的实测	目标	FS/ML可用成果	状态
-1	首帧与计帧	内置	无	macOS Metal	none	不涉及	macos-presentedtime-1230,macos-status-1230	macos-presentedtime-1230,macos-status-1230	未核实	未测	忽略偶发零值	沿用现有回调	待验证
-2	全屏关闭	内置	无	macOS AppKit	none	不涉及	macos-windowdidexitfullscreen-1230,macos-windowdidfailtoenterfullscreen-1230	macos-windowdidexitfullscreen-1230,macos-windowdidfailtoenterfullscreen-1230	未核实	未测	过渡中保留关闭请求	沿用现有回调	待验证
+1	壳/Runtime	内置首帧与计帧	无	macOS Metal	无	不适用	macos-presentedtime-1230;macos-status-1230	macos-presentedtime-1230;macos-status-1230	未核实	连续三个零值且 GPU 成功时开始估算，切屏后重新判断	忽略偶发零值	沿用现有回调	回归测试通过，实机未测
+2	壳/Runtime	内置全屏关闭	无	macOS AppKit	无	不适用	macos-windowdidexitfullscreen-1230;macos-windowdidfailtoenterfullscreen-1230	macos-windowdidexitfullscreen-1230;macos-windowdidfailtoenterfullscreen-1230	未核实	模拟超过三秒的过渡及进入失败均通过	过渡中保留关闭请求	沿用现有回调	回归测试通过，实机未测
