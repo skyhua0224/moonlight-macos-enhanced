@@ -1,3 +1,4 @@
 能力行号	Slot	在用Module	可互换Module	各系统Backend	Adapter	标准文档键	操作系统文档键	软件官方文档键	最强对手与版本	我们现在的实测	目标	FS/ML可用成果	状态
 1	启动回归测试	地址选择与失败清理	无	macOS Foundation	无	不适用	不涉及新增系统调用	不涉及新增依赖	不适用	基线夹具编译失败	执行现有生产方法	沿用启动与窗口关闭路径	仅测试
 2	发布前冒烟	回环测试主机	无	macOS AppKit	无	现有配对协议	smoke-launch-1231	smoke-rsa-1231,smoke-ssl-1231,smoke-http-1231	不适用	单独编译 Release	主机列表、设置各页、发现、配对、应用列表与退出	复用已有主机与应用列表样本	仅持续集成测试
+3	鼠标设备筛选	手柄排除	无	macOS Core HID	无	不适用	macos-hid-vendor-1231,macos-hid-product-1231	不涉及新增依赖	不适用	双架构编译失败	异步读取设备标识	沿用产品名称读取方式和手柄判断	构建修复

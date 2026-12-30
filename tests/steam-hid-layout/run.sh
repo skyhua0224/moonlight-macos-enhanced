@@ -6,4 +6,4 @@ out=${TMPDIR:-/tmp}/steam-hid-layout-test.$$
 ${CC:-cc} -std=c11 -Wall -Wextra -Werror -O1 -o "$out" "$dir/test_steam_hid_layout.c" -lm
 "$out"
 rm -f "$out"
-grep -Fq 'if steam_is_controller(client.vendorID, client.productID) { return false }' "$dir/../../Limelight/Input/CoreHIDMouseDriver.swift"
+grep -Fq 'if await steam_is_controller(client.vendorID, client.productID) { return false }' "$dir/../../Limelight/Input/CoreHIDMouseDriver.swift"
