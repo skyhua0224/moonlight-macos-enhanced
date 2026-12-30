@@ -1792,6 +1792,10 @@ static NSString *MLDynamicHdrFallbackDisplayName(int fallback) {
     // Suppress transient warnings while we tear down/restart.
     [self suppressConnectionWarningsForSeconds:5.0 reason:[NSString stringWithFormat:@"reconnect-%@", reason ?: @"unknown"]];
 
+    // The touch runtime holds this stream input object, which reconnect replaces: without this the next
+    // stream never gets the video size (free mouse maps into the black bars) and touch stays dead.
+    [self tearDownDirectTouchInput];
+
     __weak typeof(self) weakSelf = self;
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         double stopStart = CACurrentMediaTime();

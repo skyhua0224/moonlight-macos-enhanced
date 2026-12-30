@@ -37,6 +37,13 @@ def extract(source, signature):
     return source[a:i]
 
 
+# Reconnect replaces HIDSupport: the touch runtime that carries the video size to it must be rebuilt, and torn down
+# while the old stream can still take its releases.
+reconnect = extract((root / 'Limelight/macOS/ViewControllers/StreamViewController+Diagnostics.m').read_text(),
+                    '- (void)attemptReconnectWithReason:')
+if not -1 < reconnect.find('[self tearDownDirectTouchInput]') < reconnect.find('streamMan stopStream'):
+    raise SystemExit('FAIL reconnect keeps the touch runtime of the replaced input object')
+
 methods = '\n'.join(extract(pointer, s) for s in (
     '- (void)invalidatePendingFreeMouseMotion',
     '- (void)setFreeMousePointerActive:',
