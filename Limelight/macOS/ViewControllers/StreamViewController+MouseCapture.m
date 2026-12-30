@@ -2734,13 +2734,6 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
         MLDisconnectEventSummary(event));
 }
 
-// A click or scroll while a bare Command press is still deferred means Command
-// is held as a modifier for the pointer: Win+drag moves a window and Win+scroll
-// switches workspaces on Linux tiling desktops, Win+scroll zooms with the
-// Windows Magnifier. Pointer events carry no modifiers to the host, so send the
-// held Command now, before the pointer event, exactly as an undeferred Command
-// edge would go (Win in standard key order). Until Command is fully up, its
-// edges then take the plain modifier path, and no standalone Win tap is sent.
 - (void)forwardDeferredCommandModifierForPointerEvent:(NSEvent *)event reason:(NSString *)reason {
     if (!self.deferredCommandModifierPendingForShortcutTranslation) {
         return;
@@ -2767,7 +2760,13 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
         reason ?: @"(nil)",
         MLDisconnectEventSummary(event));
     self.commandModifierHeldForPointer = YES;
-    [self.hidSupport flagsChanged:commandEvent];
+    KeyboardCompatibilityMode mode = [SettingsClass keyboardCompatibilityModeFor:self.app.host.uuid];
+    if (mode == KeyboardCompatibilityModeShortcutTranslation || mode == KeyboardCompatibilityModeHybrid) {
+        [self.hidSupport beginDeferredShortcutTranslationCommandHoldForKeyCode:commandEvent.keyCode];
+    } else {
+        [self.hidSupport flagsChanged:commandEvent];
+        if ([MLDeckActivity reportsWindowsWithHostUUID:self.app.host.uuid]) [self.hidSupport maskPointerWinKey];
+    }
 }
 
 - (BOOL)performKeyboardTranslationLocalAction:(NSString *)action {

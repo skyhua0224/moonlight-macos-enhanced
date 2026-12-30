@@ -404,9 +404,7 @@ static short HIDVirtualKeyForTypedCharacter(UniChar character) {
 @end
 
 @implementation HIDSupport {
-    // Mac key code -> packed (VK, flags) of the key-down that is still held.
-    // Guarded by _pressedKeyPairsLock; written from key events, drained by
-    // releaseAllModifierKeys.
+    // Mac key code -> held (VK, flags), guarded by _pressedKeyPairsLock.
     NSMutableDictionary<NSNumber *, NSNumber *> *_pressedKeyPairs;
     NSLock *_pressedKeyPairsLock;
     // The CoreHID free-mouse virtual cursor; guarded by freeMouseVirtualCursorLock.
@@ -1553,7 +1551,9 @@ static unsigned short HIDPositionalKeyCode(unsigned short macKeyCode) {
 }
 
 - (void)releaseAllModifierKeys {
-    // Send asynchronously to avoid blocking the main thread if the connection is dead
+    dispatch_block_t reset = self.keyboardResetHandler;
+    if (reset && NSThread.isMainThread) reset();
+    else if (reset) dispatch_async(dispatch_get_main_queue(), reset);
     self.keyboardPhysicalModifierSourceMask = 0;
     self.keyboardRemoteModifierMask = 0;
     self.keyboardDeferredShortcutTranslationCommandMask = 0;

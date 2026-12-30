@@ -70,10 +70,13 @@ hid_methods = '\n'.join(extract(hid, s) for s in (
     '- (BOOL)shouldApplyKeyboardShortcutTranslationForEvent:',
     '- (NSUInteger)desiredRemoteKeyboardModifierMaskForEvent:',
     '- (void)syncKeyboardModifierStateForEvent:',
+    '- (void)beginDeferredShortcutTranslationCommandHoldForKeyCode:',
     '- (void)flagsChanged:',
 ))
 relevant = extract(internal, 'static inline NSEventModifierFlags MLRelevantShortcutModifiers(')
+capture += (views / 'StreamViewController+Input.m').read_text()
 controller = '\n'.join(extract(capture, s) for s in (
+    '- (void)resetKeyboardRouting {',
     '- (void)flagsChanged:(NSEvent *)event {',
     '- (BOOL)shouldDeferCommandModifierForShortcutHandlingWithEvent:',
     '- (void)resolveDeferredCommandModifierWithoutRemoteTapWithReason:',
@@ -134,6 +137,11 @@ static void LiSendKeyboardEventCtx(PML_INPUT_STREAM_CONTEXT input, short key, ch
 @implementation FakeApp
 @end
 
+static BOOL windows;
+@interface MLDeckActivity : NSObject @end
+@implementation MLDeckActivity
++ (BOOL)reportsWindowsWithHostUUID:(NSString *)uuid { return windows; }
+@end
 @interface FakeHID : NSObject
 @property BOOL shouldSendInputEvents;
 @property NSUInteger keyboardPhysicalModifierSourceMask;
@@ -145,6 +153,7 @@ static void LiSendKeyboardEventCtx(PML_INPUT_STREAM_CONTEXT input, short key, ch
 - (KeyboardCompatibilityMode)keyboardCompatibilityMode { return self.mode; }
 - (void)noteKeyboardCommandEdgeForEvent:(NSEvent *)event {}
 - (void)releaseAllModifierKeys {}
+- (void)maskPointerWinKey { [packets addObject:@"MASK"]; }
 - (void)endDeferredShortcutTranslationCommandHoldForKeyCode:(unsigned short)keyCode {
     [packets addObject:[NSString stringWithFormat:@"END %02X", keyCode]];
 }
@@ -163,6 +172,7 @@ static void LiSendKeyboardEventCtx(PML_INPUT_STREAM_CONTEXT input, short key, ch
 @property NSUInteger deferredCommandModifierDispatchToken;
 @property NSEvent *deferredCommandModifierEvent;
 @property BOOL commandModifierHeldForPointer;
+@property NSMutableSet *heldKeyEquivalentCodes;
 @property BOOL capsLockStateKnown;
 @property BOOL capsLockLastState;
 @property NSUInteger pendingOptionUncaptureToken;
@@ -225,6 +235,27 @@ int main(void) { @autoreleasepool {
     const NSEventModifierFlags R = cmd | NX_DEVICERCMDKEYMASK;
     const NSEventModifierFlags LR = cmd | NX_DEVICELCMDKEYMASK | NX_DEVICERCMDKEYMASK;
     const int standard = KeyboardCompatibilityModeStandard;
+    {
+        TestStream *c = stream(standard);
+        [c flagsChanged:flagsEvent(kVK_Command, L)];
+        [c resetKeyboardRouting];
+        [c forwardDeferredCommandModifierForPointerEvent:click(L) reason:@"scroll"];
+        expect("reset cancels pending Command", !c.deferredCommandModifierEvent, @[]);
+        windows = YES;
+        [c flagsChanged:flagsEvent(kVK_Command, L)];
+        [c forwardDeferredCommandModifierForPointerEvent:click(L) reason:@"left-down"];
+        [c resetKeyboardRouting];
+        expect("reset forgets pointer hold", !c.commandModifierHeldForPointer, @[@"DOWN 5B mod=08", @"MASK"]);
+        windows = NO;
+    }
+    for (int mode = KeyboardCompatibilityModeShortcutTranslation; mode <= KeyboardCompatibilityModeHybrid; mode++) {
+        TestStream *c = stream(mode);
+        [c flagsChanged:flagsEvent(kVK_Command, L)];
+        [c forwardDeferredCommandModifierForPointerEvent:click(L) reason:@"left-down"];
+        [c flagsChanged:flagsEvent(kVK_Command, 0)];
+        expect("translated click uses Control", !c.commandModifierHeldForPointer,
+               @[@"DOWN A2 mod=02", @"UP   A2 mod=00"]);
+    }
 
     {
         TestStream *c = stream(standard);

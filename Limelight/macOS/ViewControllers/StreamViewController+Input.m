@@ -12,6 +12,29 @@ static const NSUInteger MLMaxImeCommitLength = 4096;
 
 @implementation StreamViewController (InputExtensions)
 
+- (void)resetKeyboardRouting {
+    self.deferredCommandModifierPendingForShortcutTranslation = NO;
+    self.deferredCommandModifierForwardedAsHeld = NO;
+    self.deferredCommandModifierEvent = nil;
+    self.commandModifierHeldForPointer = NO;
+    self.deferredCommandModifierDispatchToken++;
+    [self.heldKeyEquivalentCodes removeAllObjects];
+}
+
+- (void)configureKeyboardRouting {
+    [self resetKeyboardRouting];
+    __weak typeof(self) owner = self;
+    __weak HIDSupport *hid = self.hidSupport;
+    self.hidSupport.keyboardResetHandler = ^{
+        if (owner.hidSupport == hid) [owner resetKeyboardRouting];
+    };
+    self.hidSupport.gcPointerModifierHandler = ^{
+        if (owner.hidSupport == hid) {
+            [owner forwardDeferredCommandModifierForPointerEvent:owner.deferredCommandModifierEvent reason:@"gc-pointer"];
+        }
+    };
+}
+
 #pragma mark - Precision touchpad
 
 - (void)configurePrecisionTouchpadInput {

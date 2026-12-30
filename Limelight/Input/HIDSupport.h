@@ -40,7 +40,9 @@ typedef void (^HIDFreeMouseAbsoluteSyncHandler)(void);
 @property(atomic) BOOL shouldSendInputEvents;
 /// Runs on the main queue when input is switched off (focus lost, menu opened): live touches must be let go.
 @property(nonatomic, copy) void (^touchSuspendHandler)(void);
-/// Returns YES only when a direct-touch begin was observed immediately before this GameController button event.
+@property(nonatomic, copy, nullable) void (^keyboardResetHandler)(void);
+@property(nonatomic, copy, nullable) void (^gcPointerModifierHandler)(void);
+/// Returns YES when a touch consumed the button or the input queue took ownership.
 /// The callback runs on the GameController input path; it must not block.
 @property(nonatomic, copy, nullable) BOOL (^directTouchGCMouseButtonGate)(int button, BOOL pressed, NSTimeInterval time);
 /// LiSendTouchEvent calls that did not go out (input queue full, not initialised, host without the feature), and the
@@ -197,6 +199,8 @@ typedef void (^HIDFreeMouseAbsoluteSyncHandler)(void);
 @end
 
 @interface HIDSupport (ScrollInput)
+- (void)enqueueGCButton:(int)button pressed:(BOOL)pressed;
+- (void)maskPointerWinKey;
 - (void)scrollWheel:(NSEvent *)event;
 @end
 

@@ -641,6 +641,7 @@ static const NSTimeInterval MLStatsOverlayRefreshIntervalSec = 0.5;
 - (BOOL)handleReleaseMouseCaptureKeyShortcutForEvent:(NSEvent *)event route:(NSString *)route;
 - (BOOL)shouldDeferCommandModifierForShortcutHandlingWithEvent:(NSEvent *)event;
 - (void)resolveDeferredCommandModifierWithoutRemoteTapWithReason:(NSString *)reason event:(NSEvent *)event;
+- (void)configureKeyboardRouting;
 - (void)forwardDeferredCommandModifierForPointerEvent:(NSEvent *)event reason:(NSString *)reason;
 @end
 @interface StreamViewController (MenuUI) <MLStreamScopedCallbackOwner, NSMenuDelegate>

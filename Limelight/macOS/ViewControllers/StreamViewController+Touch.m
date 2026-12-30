@@ -48,7 +48,10 @@
             [strongSelf.view.window makeFirstResponder:strongSelf];
         };
         hid.directTouchGCMouseButtonGate = ^BOOL(int button, BOOL pressed, NSTimeInterval time) {
-            return [weakRuntime shouldDropGCMouseButton:button pressed:pressed time:time];
+            if (![weakRuntime shouldDropGCMouseButton:button pressed:pressed time:time]) {
+                [weakSelf.hidSupport enqueueGCButton:button pressed:pressed];
+            }
+            return YES;
         };
         // Input pauses when the menu opens or the pointer is released: touches the stream may no longer take are let go.
         hid.touchSuspendHandler = ^{

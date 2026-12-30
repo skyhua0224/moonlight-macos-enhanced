@@ -591,6 +591,7 @@ highFreqMotor:(unsigned short)highFreqMotor {
         [weakSelf refreshControllerShortcutContext];
         [weakSelf refreshSystemGestureBlockWithReason:@"window-resigned-key"];
         if ([weakSelf isOurWindowTheWindowInNotiifcation:note]) {
+            [weakSelf.hidSupport releaseAllModifierKeys];
             [weakSelf logKeyLossDiagnosticsForStage:@"received" code:@"MUC003" reason:@"window-resigned-key"];
             if ([weakSelf shouldSuppressTransientKeyLossUncaptureForCode:@"MUC003" reason:@"window-resigned-key"]) {
                 [weakSelf logKeyLossDiagnosticsForStage:@"skip-top-edge-click" code:@"MUC003" reason:@"window-resigned-key"];
@@ -1890,6 +1891,7 @@ highFreqMotor:(unsigned short)highFreqMotor {
         self.controllerSupport = [[ControllerSupport alloc] initWithConfig:streamConfig presenceDelegate:self];
     }
     self.hidSupport = [[HIDSupport alloc] init:self.app.host];
+    [self configureKeyboardRouting];
     __weak StreamViewController *hidReportOwner = self;
     self.controllerSupport.hidReportSeenProvider = ^BOOL{ return hidReportOwner.hidSupport.hidGamepadReportSeen; };
     self.controllerSupport.hidInputCountProvider = ^NSUInteger{
@@ -1898,7 +1900,6 @@ highFreqMotor:(unsigned short)highFreqMotor {
     };
     self.controllerSupport.hidDiagnosticProvider = ^NSString *{ return [hidReportOwner.hidSupport hidDiagnosticSummary] ?: @"HID side: not running"; };
     self.hidSupport.hidTakesPadHandler = ^{ [hidReportOwner.controllerSupport releaseHIDFallbackPadsToHIDDriver]; };
-    // The HID driver's pads take their player numbers from the same set as GameController's, and announce themselves.
     self.hidSupport.hidPadReserveHandler = ^int(NSString *key) { return [hidReportOwner.controllerSupport reserveHIDPlayerWithMemoryKey:key]; };
     self.hidSupport.hidPadReleaseHandler = ^(int player) { [hidReportOwner.controllerSupport releaseHIDPlayer:player]; };
     self.hidSupport.hidActiveMaskProvider = ^unsigned { return [hidReportOwner.controllerSupport activePlayerMask]; };
