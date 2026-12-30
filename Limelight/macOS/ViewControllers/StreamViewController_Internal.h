@@ -609,7 +609,6 @@ static const NSTimeInterval MLStatsOverlayRefreshIntervalSec = 0.5;
 - (StreamViewMac *)streamView;
 - (void)prepareForStreaming;
 - (void)finishWaitingForFirstRenderedFrameVia:(NSString *)source;
-- (void)scheduleInitialRenderedFrameCheckForGeneration:(NSUInteger)generation remainingAttempts:(NSUInteger)remainingAttempts;
 - (void)stageStarting:(const char *)stageName;
 - (void)stageComplete:(const char *)stageName;
 - (void)connectionStarted;
@@ -850,7 +849,6 @@ static const NSTimeInterval MLStatsOverlayRefreshIntervalSec = 0.5;
 - (void)tearDownPresentationWindowObservers;
 - (void)finishClosingStreamWindow:(NSWindow *)window;
 - (void)requestSafeCloseOfStreamWindow;
-- (void)recoverFullscreenClose:(NSWindow *)window timedOut:(BOOL)timedOut;
 - (void)closeWindowFromMainQueueWithMessage:(NSString *)message;
 @end
 
