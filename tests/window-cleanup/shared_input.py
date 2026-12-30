@@ -73,6 +73,7 @@ typedef void *PML_INPUT_STREAM_CONTEXT;
 @property float mouseDeltaX, mouseDeltaY;
 @property int scrollEvents;
 @property Touchpad *precisionTouchpad;
+@property(copy) BOOL (^directTouchGCMouseButtonGate)(int, BOOL, NSTimeInterval);
 - (void)handleGCMouseScrollValueY:(float)value;
 - (void)registerMouseCallbacks:(GCMouse *)mouse;
 - (void)unregisterMouseCallbacks:(GCMouse *)mouse;
@@ -82,6 +83,9 @@ static PML_INPUT_STREAM_CONTEXT HIDInputContext(HIDSupport *support) { return (v
 static void LiSendMouseButtonEventCtx(PML_INPUT_STREAM_CONTEXT ctx, int action, int button) { buttonEvents++; }
 '''
 implementation = owner_helper + '\n@implementation HIDSupport\n' + r'''
+- (void)sendControllerMouseButton:(int)button pressed:(BOOL)pressed {
+ LiSendMouseButtonEventCtx(HIDInputContext(self), pressed ? BUTTON_ACTION_PRESS : BUTTON_ACTION_RELEASE, button);
+}
 - (void)handleGCMouseScrollValueY:(float)value { self.scrollEvents++; }
 ''' + method('-(void)registerMouseCallbacks:') + '\n' + method('-(void)unregisterMouseCallbacks:') + '\n@end\n'
 checks = r'''

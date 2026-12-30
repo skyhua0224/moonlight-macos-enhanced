@@ -38,18 +38,29 @@ def extract(source, signature):
 
 
 methods = '\n'.join(extract(pointer, s) for s in (
+    '- (void)invalidatePendingFreeMouseMotion',
+    '- (void)dispatchPendingCoalescedAbsolutePointerPosition',
+    '- (void)sendCoalescedAbsoluteMousePositionForViewPoint:',
+    '- (void)sendAbsoluteMousePositionForViewPoint:',
+    '- (void)sendMouseButton:',
     '- (void)releaseAllPressedMouseButtons {',
     '- (void)mouseDown:(NSEvent *)event withButton:(int)button {',
     '- (void)mouseUp:(NSEvent *)event withButton:(int)button {',
+    '- (void)sendControllerMouseButton:',
     '-(void)registerMouseCallbacks:(GCMouse *)mouse',
 ))
 helpers = '\n'.join((
+    extract(pointer, 'static BOOL HIDReadGlobalPointerLocation'),
     extract(pointer, 'static NSMapTable<GCMouse *, HIDSupport *> *HIDGCMouseCallbackOwners(void)'),
+    extract(internal, 'static inline CGFloat HIDAbsoluteMouseReferencePrecisionScale'),
+    extract(internal, 'static inline BOOL HIDAbsoluteMousePositionForViewPoint'),
     extract(internal, 'static inline void HIDDispatchInput('),
     extract(internal, 'static inline uint32_t HIDMouseButtonBitForButton('),
 ))
 
-program = r'''#import <Foundation/Foundation.h>
+program = r'''#import <Cocoa/Cocoa.h>
+#include "FreeMouseLivePointer.h"
+#define HIDInvalidateCoreHIDFreeMouseAbsoluteSync(s) ((void)0)
 #import <GameController/GameController.h>
 #include <assert.h>
 
@@ -72,6 +83,13 @@ static void LiSendMouseButtonEventCtx(PML_INPUT_STREAM_CONTEXT ctx, char action,
     [sentLock unlock];
 }
 
+static uint64_t LiGetMillis(void) { return 0; }
+static void LiSendMousePositionEventCtx(PML_INPUT_STREAM_CONTEXT ctx, short x, short y, short w, short h) {
+    [sentLock lock];
+    [sent addObject:[NSString stringWithFormat:@"%d,%d/%d,%d", x, y, w, h]];
+    [sentLock unlock];
+}
+
 @interface SettingsClass : NSObject
 + (BOOL)swapMouseButtonsFor:(NSString *)uuid;
 @end
@@ -88,6 +106,7 @@ static void LiSendMouseButtonEventCtx(PML_INPUT_STREAM_CONTEXT ctx, char action,
 @interface FakeTouchpad : NSObject
 @end
 @implementation FakeTouchpad
+- (BOOL)shouldSuppressPointerMotion { return NO; }
 - (BOOL)consumeMouseButton:(int)button pressed:(BOOL)pressed { return NO; }
 @end
 
@@ -97,9 +116,27 @@ static inline PML_INPUT_STREAM_CONTEXT HIDInputContext(id support) { return &fak
 
 @interface HIDSupport : NSObject
 @property dispatch_queue_t inputQueue;
+@property NSObject *inputDiagnosticsLock;
+@property BOOL inputDiagnosticsEnabled;
+@property NSUInteger inputDiagnosticsAbsoluteDuplicateSkips;
+@property (nonatomic) short lastAbsolutePointerHostX;
+@property (nonatomic) short lastAbsolutePointerHostY;
+@property (nonatomic) short lastAbsolutePointerReferenceWidth;
+@property (nonatomic) short lastAbsolutePointerReferenceHeight;
+@property (nonatomic) uint64_t lastAbsolutePointerAtMs;
+@property (nonatomic, copy) NSString *lastAbsolutePointerSource;
+@property uint64_t freeMouseGeneration;
+@property NSObject *freeMousePointerLock;
+@property (atomic) BOOL pendingCoalescedAbsolutePointerValid;
+@property (nonatomic) short pendingCoalescedAbsolutePointerHostX;
+@property (nonatomic) short pendingCoalescedAbsolutePointerHostY;
+@property (nonatomic) short pendingCoalescedAbsolutePointerReferenceWidth;
+@property (nonatomic) short pendingCoalescedAbsolutePointerReferenceHeight;
+@property (nonatomic, copy) NSString *pendingCoalescedAbsolutePointerSource;
+
 @property BOOL shouldSendInputEvents;
 @property uint32_t pressedMouseButtonsMask;
-@property BOOL useGCMouse;
+@property BOOL useGCMouse, freeMouseSamplingActive;
 @property FakeHost *host;
 @property FakeTouchpad *precisionTouchpad;
 @property (copy) BOOL (^directTouchGCMouseButtonGate)(int, BOOL, NSTimeInterval);
@@ -113,10 +150,14 @@ static inline PML_INPUT_STREAM_CONTEXT HIDInputContext(id support) { return &fak
 @end
 ''' + helpers + r'''
 
-@implementation HIDSupport
+@implementation HIDSupport { MLPointerSampling _sampling; MLLivePointerMap _map; }
+- (MLLivePointerMap *)freeMouseLivePointerMapState { return &_map; }
+- (MLPointerSampling *)freeMouseSamplingState { return &_sampling; }
 - (instancetype)init {
     self = [super init];
     _inputQueue = dispatch_queue_create("test.input", DISPATCH_QUEUE_SERIAL);
+    _freeMousePointerLock = [NSObject new];
+    _inputDiagnosticsLock = [NSObject new];
     _host = [FakeHost new];
     _precisionTouchpad = [FakeTouchpad new];
     _shouldSendInputEvents = YES;
@@ -124,6 +165,12 @@ static inline PML_INPUT_STREAM_CONTEXT HIDInputContext(id support) { return &fak
 }
 - (void)recordMouseButtonDiagnosticsAction:(NSString *)action button:(int)button mask:(uint32_t)mask synthetic:(BOOL)synthetic {}
 - (void)handleGCMouseScrollValueY:(float)value {}
+- (void)recordAbsoluteInputDiagnosticsFrom:(NSString *)tag x:(short)x y:(short)y width:(short)w height:(short)h {
+    self.lastAbsolutePointerHostX = x;
+    self.lastAbsolutePointerHostY = y;
+    self.lastAbsolutePointerReferenceWidth = w;
+    self.lastAbsolutePointerReferenceHeight = h;
+}
 ''' + methods + r'''
 @end
 
@@ -169,7 +216,24 @@ static NSString *drainSent(HIDSupport *hid) {
 int main(void) { @autoreleasepool {
     sent = [NSMutableArray array];
     sentLock = [NSLock new];
-
+    {
+        HIDSupport *hid = [HIDSupport new];
+        NSSize size = NSMakeSize(100, 100);
+        dispatch_suspend(hid.inputQueue);
+        for (int i = 1; i <= 3; ++i) {
+            [hid sendCoalescedAbsoluteMousePositionForViewPoint:NSMakePoint(i, 50) referenceSize:size
+                                                 clampToBounds:YES sourceTag:@"motion"];
+            if (i == 3) [hid sendAbsoluteMousePositionForViewPoint:NSMakePoint(30, 50) referenceSize:size clampToBounds:YES];
+            else [hid sendMouseButton:1 pressed:i == 1 syncedToViewPoint:NSMakePoint(i * 10, 50)
+                        referenceSize:size clampToBounds:YES];
+        }
+        [hid sendCoalescedAbsoluteMousePositionForViewPoint:NSMakePoint(40, 50) referenceSize:size
+                                             clampToBounds:YES sourceTag:@"motion"];
+        dispatch_resume(hid.inputQueue);
+        NSString *order = drainSent(hid);
+        expect("movement cannot cross buttons or sync",
+               [order isEqualToString:@"80,400/800,800 | PRESS   1 | 160,400/800,800 | RELEASE 1 | 240,400/800,800 | 320,400/800,800"], order);
+    }
     {   // A press is still queued behind a backed-up queue when everything is released.
         HIDSupport *hid = [HIDSupport new];
         dispatch_semaphore_t gate = dispatch_semaphore_create(0);
@@ -232,7 +296,7 @@ int main(void) { @autoreleasepool {
 with tempfile.TemporaryDirectory(prefix='mouse-release-') as tmp:
     p = Path(tmp)
     (p / 'test.m').write_text(program)
-    subprocess.run(['clang', '-fobjc-arc', '-Wno-unused-function', '-Wno-incomplete-implementation',
-                    '-framework', 'Foundation', '-framework', 'GameController', '-framework', 'AppKit',
+    subprocess.run(['clang', '-I', str(root / 'Limelight/Input'), '-fobjc-arc', '-Wno-unused-function', '-Wno-incomplete-implementation',
+                    '-framework', 'Foundation', '-framework', 'GameController', '-framework', 'AppKit', '-framework', 'CoreGraphics',
                     str(p / 'test.m'), '-o', str(p / 'test')], check=True)
     raise SystemExit(subprocess.run([str(p / 'test')]).returncode)

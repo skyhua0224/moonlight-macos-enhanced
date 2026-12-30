@@ -53,7 +53,7 @@ static inline BOOL HIDAbsoluteMousePayloadForEvent(NSEvent *event,
 
 - (void)setFreeMousePointerActive:(BOOL)active {
     @synchronized (self.freeMousePointerLock) {
-        self.freeMousePointerActive = active;
+        self.freeMouseSamplingActive = active;
         if (!active) [self invalidateFreeMouseLivePointerMap];
     }
 }
@@ -78,9 +78,8 @@ static BOOL HIDReadGlobalPointerLocation(CGPoint *location) {
 
 - (void)invalidateFreeMouseLivePointerMap {
     @synchronized (self.freeMousePointerLock) {
-        HIDInvalidateCoreHIDFreeMouseAbsoluteSync(self);
+        [self invalidatePendingFreeMouseMotion];
         [self freeMouseLivePointerMapState]->valid = false;
-        [self freeMouseSamplingState]->settleAt = 0;
     }
 }
 
@@ -115,7 +114,7 @@ static BOOL HIDReadGlobalPointerLocation(CGPoint *location) {
         @synchronized (owner.freeMousePointerLock) {
             owner.freeMouseTailScheduled = NO;
             double due = [owner freeMouseSamplingState]->settleAt;
-            if (!due || !owner.shouldSendInputEvents || !owner.freeMousePointerActive) return;
+            if (!due || !owner.shouldSendInputEvents || !owner.freeMouseSamplingActive) return;
             double now = NSProcessInfo.processInfo.systemUptime;
             if (now < due) {
                 [owner scheduleFreeMouseTailAfter:due - now];
@@ -128,7 +127,7 @@ static BOOL HIDReadGlobalPointerLocation(CGPoint *location) {
 
 - (BOOL)sampleFreeMouseMotion {
     @synchronized (self.freeMousePointerLock) {
-        if (!self.freeMousePointerActive || !self.shouldSendInputEvents ||
+        if (!self.freeMouseSamplingActive || !self.shouldSendInputEvents ||
             [self.precisionTouchpad shouldSuppressPointerMotion]) return YES;
         double now = NSProcessInfo.processInfo.systemUptime;
         BOOL sampled = [self readFreeMouseAt:now motion:YES];
@@ -139,63 +138,29 @@ static BOOL HIDReadGlobalPointerLocation(CGPoint *location) {
     }
 }
 
-- (void)dispatchPendingCoalescedAbsolutePointerPosition {
-    __block short hostX = 0;
-    __block short hostY = 0;
-    __block short referenceWidth = 0;
-    __block short referenceHeight = 0;
-    __block NSString *source = nil;
-    __block BOOL hasPending = NO;
+// Each queued sender belongs to one interval between buttons or explicit syncs.
+- (void)invalidatePendingFreeMouseMotion {
+    HIDInvalidateCoreHIDFreeMouseAbsoluteSync(self);
+    [self freeMouseSamplingState]->settleAt = 0;
+    self.freeMouseGeneration++;
+    self.pendingCoalescedAbsolutePointerValid = NO;
+}
 
-    @synchronized (self.inputDiagnosticsLock) {
-        if (self.pendingCoalescedAbsolutePointerValid) {
-            hostX = self.pendingCoalescedAbsolutePointerHostX;
-            hostY = self.pendingCoalescedAbsolutePointerHostY;
-            referenceWidth = self.pendingCoalescedAbsolutePointerReferenceWidth;
-            referenceHeight = self.pendingCoalescedAbsolutePointerReferenceHeight;
-            source = [self.pendingCoalescedAbsolutePointerSource copy];
-            self.pendingCoalescedAbsolutePointerValid = NO;
-            hasPending = YES;
-        } else {
-            self.pendingCoalescedAbsolutePointerDispatch = NO;
-        }
-    }
-
-    if (!hasPending) {
-        return;
-    }
-
+- (void)dispatchPendingCoalescedAbsolutePointerPosition:(uint64_t)generation {
+    short x, y, width, height;
     PML_INPUT_STREAM_CONTEXT inputCtx = HIDInputContext(self);
-    if (HIDValidateInputContext(inputCtx, "dispatchPendingCoalescedAbsolutePointerPosition") &&
-        self.shouldSendInputEvents) {
-        if (source.length > 0) {
-            [self recordAbsoluteInputDiagnosticsFrom:source
-                                                   x:hostX
-                                                   y:hostY
-                                               width:referenceWidth
-                                              height:referenceHeight];
-        }
-        LiSendMousePositionEventCtx(inputCtx, hostX, hostY, referenceWidth, referenceHeight);
+    @synchronized (self.freeMousePointerLock) {
+        if (generation != self.freeMouseGeneration || !self.pendingCoalescedAbsolutePointerValid) return;
+        self.pendingCoalescedAbsolutePointerValid = NO;
+        if (!self.shouldSendInputEvents || !HIDValidateInputContext(inputCtx, "freeMouseMotion")) return;
+        x = self.pendingCoalescedAbsolutePointerHostX;
+        y = self.pendingCoalescedAbsolutePointerHostY;
+        width = self.pendingCoalescedAbsolutePointerReferenceWidth;
+        height = self.pendingCoalescedAbsolutePointerReferenceHeight;
+        [self recordAbsoluteInputDiagnosticsFrom:self.pendingCoalescedAbsolutePointerSource
+                                               x:x y:y width:width height:height];
     }
-
-    BOOL shouldScheduleNext = NO;
-    @synchronized (self.inputDiagnosticsLock) {
-        self.pendingCoalescedAbsolutePointerDispatch = NO;
-        if (self.pendingCoalescedAbsolutePointerValid) {
-            self.pendingCoalescedAbsolutePointerDispatch = YES;
-            shouldScheduleNext = YES;
-        }
-    }
-
-    if (shouldScheduleNext) {
-        PML_CONNECTION_CONTEXT connCtx = inputCtx != NULL ? inputCtx->connectionContext : NULL;
-        dispatch_async(self.inputQueue, ^{
-            if (connCtx != NULL) {
-                LiSetThreadConnectionContext(connCtx);
-            }
-            [self dispatchPendingCoalescedAbsolutePointerPosition];
-        });
-    }
+    LiSendMousePositionEventCtx(inputCtx, x, y, width, height);
 }
 
 - (void)sendCoalescedAbsoluteMousePositionForViewPoint:(NSPoint)viewPoint
@@ -225,54 +190,47 @@ static BOOL HIDReadGlobalPointerLocation(CGPoint *location) {
         return;
     }
 
-    BOOL shouldSchedule = NO;
-    BOOL isDuplicate = NO;
-    @synchronized (self.inputDiagnosticsLock) {
-        BOOL matchesLastKnown = hostX == self.lastAbsolutePointerHostX &&
-                                hostY == self.lastAbsolutePointerHostY &&
-                                referenceWidth == self.lastAbsolutePointerReferenceWidth &&
-                                referenceHeight == self.lastAbsolutePointerReferenceHeight;
-        BOOL matchesPending = self.pendingCoalescedAbsolutePointerValid &&
-                              hostX == self.pendingCoalescedAbsolutePointerHostX &&
-                              hostY == self.pendingCoalescedAbsolutePointerHostY &&
-                              referenceWidth == self.pendingCoalescedAbsolutePointerReferenceWidth &&
-                              referenceHeight == self.pendingCoalescedAbsolutePointerReferenceHeight;
-        if (matchesLastKnown || matchesPending) {
-            isDuplicate = YES;
-            if (self.inputDiagnosticsEnabled) {
-                self.inputDiagnosticsAbsoluteDuplicateSkips += 1;
-            }
-        } else {
-            self.lastAbsolutePointerHostX = hostX;
-            self.lastAbsolutePointerHostY = hostY;
-            self.lastAbsolutePointerReferenceWidth = referenceWidth;
-            self.lastAbsolutePointerReferenceHeight = referenceHeight;
-            self.lastAbsolutePointerAtMs = LiGetMillis();
-            self.lastAbsolutePointerSource = [sourceTag copy];
-            self.pendingCoalescedAbsolutePointerHostX = hostX;
-            self.pendingCoalescedAbsolutePointerHostY = hostY;
-            self.pendingCoalescedAbsolutePointerReferenceWidth = referenceWidth;
-            self.pendingCoalescedAbsolutePointerReferenceHeight = referenceHeight;
-            self.pendingCoalescedAbsolutePointerSource = [sourceTag copy];
-            self.pendingCoalescedAbsolutePointerValid = YES;
-            if (!self.pendingCoalescedAbsolutePointerDispatch) {
-                self.pendingCoalescedAbsolutePointerDispatch = YES;
-                shouldSchedule = YES;
-            }
-        }
+    @synchronized (self.freeMousePointerLock) {
+        BOOL pending = self.pendingCoalescedAbsolutePointerValid;
+        if (!pending && hostX == self.lastAbsolutePointerHostX && hostY == self.lastAbsolutePointerHostY &&
+            referenceWidth == self.lastAbsolutePointerReferenceWidth &&
+            referenceHeight == self.lastAbsolutePointerReferenceHeight) return;
+        self.pendingCoalescedAbsolutePointerHostX = hostX;
+        self.pendingCoalescedAbsolutePointerHostY = hostY;
+        self.pendingCoalescedAbsolutePointerReferenceWidth = referenceWidth;
+        self.pendingCoalescedAbsolutePointerReferenceHeight = referenceHeight;
+        self.pendingCoalescedAbsolutePointerSource = sourceTag;
+        if (pending) return;
+        self.pendingCoalescedAbsolutePointerValid = YES;
+        uint64_t generation = self.freeMouseGeneration;
+        HIDDispatchInput(self, inputCtx, ^{
+            [self dispatchPendingCoalescedAbsolutePointerPosition:generation];
+        });
     }
+}
 
-    if (isDuplicate || !shouldSchedule) {
+- (void)sendControllerMouseButton:(int)button pressed:(BOOL)pressed {
+    if (!self.shouldSendInputEvents) return;
+    PML_INPUT_STREAM_CONTEXT inputCtx = HIDInputContext(self);
+    if (!inputCtx) return;
+    if (!self.freeMouseSamplingActive) {
+        LiSendMouseButtonEventCtx(inputCtx, pressed ? BUTTON_ACTION_PRESS : BUTTON_ACTION_RELEASE, button);
         return;
     }
-
-    PML_CONNECTION_CONTEXT connCtx = inputCtx->connectionContext;
-    dispatch_async(self.inputQueue, ^{
-        if (connCtx != NULL) {
-            LiSetThreadConnectionContext(connCtx);
+    @synchronized (self.freeMousePointerLock) {
+        [self invalidatePendingFreeMouseMotion];
+        MLLivePointerMap map = *[self freeMouseLivePointerMapState];
+        CGPoint location;
+        MLFreeMousePoint point;
+        if (HIDReadGlobalPointerLocation(&location) && MLLivePointerMapToView(&map, location.x, location.y,
+                NSProcessInfo.processInfo.systemUptime, INFINITY, INFINITY, &point)) {
+            [self sendAbsoluteMousePositionForViewPoint:NSMakePoint(point.x, point.y)
+                                         referenceSize:NSMakeSize(map.width, map.height) clampToBounds:YES];
         }
-        [self dispatchPendingCoalescedAbsolutePointerPosition];
-    });
+        HIDDispatchInput(self, inputCtx, ^{
+            LiSendMouseButtonEventCtx(inputCtx, pressed ? BUTTON_ACTION_PRESS : BUTTON_ACTION_RELEASE, button);
+        });
+    }
 }
 
 -(void)registerMouseCallbacks:(GCMouse *)mouse API_AVAILABLE(macos(11.0)) {
@@ -293,26 +251,14 @@ static BOOL HIDReadGlobalPointerLocation(CGPoint *location) {
                     self.directTouchGCMouseButtonGate(BUTTON_LEFT, pressed, NSProcessInfo.processInfo.systemUptime)) {
                     return;
                 }
-                if (self.shouldSendInputEvents) {
-                    PML_INPUT_STREAM_CONTEXT inputCtx = HIDInputContext(self);
-                    if (!inputCtx) {
-                        return;
-                    }
-                    LiSendMouseButtonEventCtx(inputCtx, pressed ? BUTTON_ACTION_PRESS : BUTTON_ACTION_RELEASE, BUTTON_LEFT);
-                }
+                [self sendControllerMouseButton:BUTTON_LEFT pressed:pressed];
             };
             mouse.mouseInput.middleButton.pressedChangedHandler = ^(GCControllerButtonInput * _Nonnull button, float value, BOOL pressed) {
                 if (self.directTouchGCMouseButtonGate != nil &&
                     self.directTouchGCMouseButtonGate(BUTTON_MIDDLE, pressed, NSProcessInfo.processInfo.systemUptime)) {
                     return;
                 }
-                if (self.shouldSendInputEvents) {
-                    PML_INPUT_STREAM_CONTEXT inputCtx = HIDInputContext(self);
-                    if (!inputCtx) {
-                        return;
-                    }
-                    LiSendMouseButtonEventCtx(inputCtx, pressed ? BUTTON_ACTION_PRESS : BUTTON_ACTION_RELEASE, BUTTON_MIDDLE);
-                }
+                [self sendControllerMouseButton:BUTTON_MIDDLE pressed:pressed];
             };
             mouse.mouseInput.rightButton.pressedChangedHandler = ^(GCControllerButtonInput * _Nonnull button, float value, BOOL pressed) {
                 if ([self.precisionTouchpad consumeMouseButton:BUTTON_RIGHT pressed:pressed]) {
@@ -322,13 +268,7 @@ static BOOL HIDReadGlobalPointerLocation(CGPoint *location) {
                     self.directTouchGCMouseButtonGate(BUTTON_RIGHT, pressed, NSProcessInfo.processInfo.systemUptime)) {
                     return;
                 }
-                if (self.shouldSendInputEvents) {
-                    PML_INPUT_STREAM_CONTEXT inputCtx = HIDInputContext(self);
-                    if (!inputCtx) {
-                        return;
-                    }
-                    LiSendMouseButtonEventCtx(inputCtx, pressed ? BUTTON_ACTION_PRESS : BUTTON_ACTION_RELEASE, BUTTON_RIGHT);
-                }
+                [self sendControllerMouseButton:BUTTON_RIGHT pressed:pressed];
             };
         
             // A mouse can report fewer than two auxiliary buttons (or none): index only what is there (#141).
@@ -339,13 +279,7 @@ static BOOL HIDReadGlobalPointerLocation(CGPoint *location) {
                         self.directTouchGCMouseButtonGate(BUTTON_X1, pressed, NSProcessInfo.processInfo.systemUptime)) {
                         return;
                     }
-                    if (self.shouldSendInputEvents) {
-                        PML_INPUT_STREAM_CONTEXT inputCtx = HIDInputContext(self);
-                        if (!inputCtx) {
-                            return;
-                        }
-                        LiSendMouseButtonEventCtx(inputCtx, pressed ? BUTTON_ACTION_PRESS : BUTTON_ACTION_RELEASE, BUTTON_X1);
-                    }
+                    [self sendControllerMouseButton:BUTTON_X1 pressed:pressed];
                 };
             }
             if (auxiliaryButtons.count > 1) {
@@ -354,13 +288,7 @@ static BOOL HIDReadGlobalPointerLocation(CGPoint *location) {
                         self.directTouchGCMouseButtonGate(BUTTON_X2, pressed, NSProcessInfo.processInfo.systemUptime)) {
                         return;
                     }
-                    if (self.shouldSendInputEvents) {
-                        PML_INPUT_STREAM_CONTEXT inputCtx = HIDInputContext(self);
-                        if (!inputCtx) {
-                            return;
-                        }
-                        LiSendMouseButtonEventCtx(inputCtx, pressed ? BUTTON_ACTION_PRESS : BUTTON_ACTION_RELEASE, BUTTON_X2);
-                    }
+                    [self sendControllerMouseButton:BUTTON_X2 pressed:pressed];
                 };
             }
         } else {
@@ -581,14 +509,17 @@ static CVReturn displayLinkOutputCallback(CVDisplayLinkRef displayLink,
 
     // The press was queued on the input queue and may still be waiting there: a release sent from this thread would
     // pass it and the press would then land last, so the release goes through the same queue, behind it (#141).
-    HIDDispatchInput(self, inputCtx, ^{
-        for (NSUInteger index = 0; index < sizeof(buttons) / sizeof(buttons[0]); index++) {
-            int button = buttons[index];
-            if ((pressedMask & HIDMouseButtonBitForButton(button)) != 0) {
-                LiSendMouseButtonEventCtx(inputCtx, BUTTON_ACTION_RELEASE, button);
+    @synchronized (self.freeMousePointerLock) {
+        [self invalidatePendingFreeMouseMotion];
+        HIDDispatchInput(self, inputCtx, ^{
+            for (NSUInteger index = 0; index < sizeof(buttons) / sizeof(buttons[0]); index++) {
+                int button = buttons[index];
+                if ((pressedMask & HIDMouseButtonBitForButton(button)) != 0) {
+                    LiSendMouseButtonEventCtx(inputCtx, BUTTON_ACTION_RELEASE, button);
+                }
             }
-        }
-    });
+        });
+    }
     for (NSUInteger index = 0; index < sizeof(buttons) / sizeof(buttons[0]); index++) {
         int button = buttons[index];
         if ((pressedMask & HIDMouseButtonBitForButton(button)) == 0) {
@@ -632,9 +563,12 @@ static CVReturn displayLinkOutputCallback(CVDisplayLinkRef displayLink,
                                       button:button
                                         mask:self.pressedMouseButtonsMask
                                    synthetic:NO];
-    HIDDispatchInput(self, inputCtx, ^{
-        LiSendMouseButtonEventCtx(inputCtx, BUTTON_ACTION_PRESS, button);
-    });
+    @synchronized (self.freeMousePointerLock) {
+        [self invalidatePendingFreeMouseMotion];
+        HIDDispatchInput(self, inputCtx, ^{
+            LiSendMouseButtonEventCtx(inputCtx, BUTTON_ACTION_PRESS, button);
+        });
+    }
 }
 
 - (void)mouseUp:(NSEvent *)event withButton:(int)button {
@@ -657,9 +591,12 @@ static CVReturn displayLinkOutputCallback(CVDisplayLinkRef displayLink,
     if (self.shouldSendInputEvents) {
         PML_INPUT_STREAM_CONTEXT inputCtx = HIDInputContext(self);
         if (HIDValidateInputContext(inputCtx, "mouseUp")) {
-            HIDDispatchInput(self, inputCtx, ^{
-                LiSendMouseButtonEventCtx(inputCtx, BUTTON_ACTION_RELEASE, button);
-            });
+            @synchronized (self.freeMousePointerLock) {
+                [self invalidatePendingFreeMouseMotion];
+                HIDDispatchInput(self, inputCtx, ^{
+                    LiSendMouseButtonEventCtx(inputCtx, BUTTON_ACTION_RELEASE, button);
+                });
+            }
         }
     }
 
@@ -767,26 +704,17 @@ static CVReturn displayLinkOutputCallback(CVDisplayLinkRef displayLink,
         return;
     }
 
-    if (hostX == self.lastAbsolutePointerHostX &&
-        hostY == self.lastAbsolutePointerHostY &&
-        referenceWidth == self.lastAbsolutePointerReferenceWidth &&
-        referenceHeight == self.lastAbsolutePointerReferenceHeight) {
-        if (self.inputDiagnosticsEnabled) {
-            @synchronized (self.inputDiagnosticsLock) {
-                self.inputDiagnosticsAbsoluteDuplicateSkips += 1;
-            }
-        }
-        return;
+    @synchronized (self.freeMousePointerLock) {
+        [self invalidatePendingFreeMouseMotion];
+        [self recordAbsoluteInputDiagnosticsFrom:@"sendAbsoluteMousePosition"
+                                               x:hostX
+                                               y:hostY
+                                           width:referenceWidth
+                                          height:referenceHeight];
+        HIDDispatchInput(self, inputCtx, ^{
+            LiSendMousePositionEventCtx(inputCtx, hostX, hostY, referenceWidth, referenceHeight);
+        });
     }
-
-    [self recordAbsoluteInputDiagnosticsFrom:@"sendAbsoluteMousePosition"
-                                           x:hostX
-                                           y:hostY
-                                       width:referenceWidth
-                                      height:referenceHeight];
-    HIDDispatchInput(self, inputCtx, ^{
-        LiSendMousePositionEventCtx(inputCtx, hostX, hostY, referenceWidth, referenceHeight);
-    });
 }
 
 - (void)sendMouseButton:(int)button
@@ -830,43 +758,33 @@ static CVReturn displayLinkOutputCallback(CVDisplayLinkRef displayLink,
                                                                    &hostY,
                                                                    &referenceWidth,
                                                                    &referenceHeight);
-    if (shouldSendAbsolute &&
-        hostX == self.lastAbsolutePointerHostX &&
-        hostY == self.lastAbsolutePointerHostY &&
-        referenceWidth == self.lastAbsolutePointerReferenceWidth &&
-        referenceHeight == self.lastAbsolutePointerReferenceHeight) {
-        if (self.inputDiagnosticsEnabled) {
-            @synchronized (self.inputDiagnosticsLock) {
-                self.inputDiagnosticsAbsoluteDuplicateSkips += 1;
-            }
+    @synchronized (self.freeMousePointerLock) {
+        [self invalidatePendingFreeMouseMotion];
+        if (pressed) {
+            self.pressedMouseButtonsMask |= HIDMouseButtonBitForButton(button);
+            [self recordMouseButtonDiagnosticsAction:@"press"
+                                              button:button
+                                                mask:self.pressedMouseButtonsMask
+                                           synthetic:NO];
         }
-        shouldSendAbsolute = NO;
-    }
 
-    if (pressed) {
-        self.pressedMouseButtonsMask |= HIDMouseButtonBitForButton(button);
-        [self recordMouseButtonDiagnosticsAction:@"press"
-                                          button:button
-                                            mask:self.pressedMouseButtonsMask
-                                       synthetic:NO];
-    }
-
-    if (shouldSendAbsolute) {
-        [self recordAbsoluteInputDiagnosticsFrom:@"sendAbsoluteMouseButtonSync"
-                                               x:hostX
-                                               y:hostY
-                                           width:referenceWidth
-                                          height:referenceHeight];
-    }
-
-    HIDDispatchInput(self, inputCtx, ^{
         if (shouldSendAbsolute) {
-            LiSendMousePositionEventCtx(inputCtx, hostX, hostY, referenceWidth, referenceHeight);
+            [self recordAbsoluteInputDiagnosticsFrom:@"sendAbsoluteMouseButtonSync"
+                                                   x:hostX
+                                                   y:hostY
+                                               width:referenceWidth
+                                              height:referenceHeight];
         }
-        LiSendMouseButtonEventCtx(inputCtx,
-                                  pressed ? BUTTON_ACTION_PRESS : BUTTON_ACTION_RELEASE,
-                                  button);
-    });
+
+        HIDDispatchInput(self, inputCtx, ^{
+            if (shouldSendAbsolute) {
+                LiSendMousePositionEventCtx(inputCtx, hostX, hostY, referenceWidth, referenceHeight);
+            }
+            LiSendMouseButtonEventCtx(inputCtx,
+                                      pressed ? BUTTON_ACTION_PRESS : BUTTON_ACTION_RELEASE,
+                                      button);
+        });
+    }
 
     if (!pressed) {
         self.pressedMouseButtonsMask &= ~HIDMouseButtonBitForButton(button);

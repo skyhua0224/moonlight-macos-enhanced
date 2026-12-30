@@ -1310,29 +1310,7 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
         return;
     }
 
-    if ([self.hidSupport shouldUseCoreHIDFreeMouseAbsoluteSyncForCurrentConfiguration] &&
-        ![self ownsCoreHIDFreeMouse]) {
-        if (pressed) {
-            [self.hidSupport mouseDown:event withButton:button];
-        } else {
-            [self.hidSupport mouseUp:event withButton:button];
-        }
-        return;
-    }
-
-    NSPoint point = [self viewPointForMouseEvent:event];
-    if (!NSPointInRect(point, self.view.bounds)) {
-        if (pressed) {
-            [self.hidSupport mouseDown:event withButton:button];
-        } else {
-            [self.hidSupport mouseUp:event withButton:button];
-        }
-        return;
-    }
-
-    NSPoint resolvedPoint = [self resolvedAbsoluteSyncViewPointForMouseEvent:event
-                                                               clampToBounds:YES
-                                                                      reason:@"button-sync"];
+    NSPoint resolvedPoint = [self actualAppKitViewPointForBoundaryOrGestureEvent:event];
     [self.hidSupport sendMouseButton:button
                              pressed:pressed
                    syncedToViewPoint:resolvedPoint

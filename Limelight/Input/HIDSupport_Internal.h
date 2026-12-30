@@ -117,7 +117,7 @@
 @property (nonatomic, strong) MLPrecisionTouchpad *precisionTouchpad;
 @property (atomic) uint64_t suppressRelativeMouseUntilMs;
 @property (nonatomic, strong) NSObject *freeMousePointerLock;
-@property (atomic) BOOL freeMousePointerActive;
+@property (atomic) BOOL freeMouseSamplingActive;
 - (MLLivePointerMap *)freeMouseLivePointerMapState;
 - (MLPointerSampling *)freeMouseSamplingState;
 @property (nonatomic) BOOL freeMouseTailScheduled;
@@ -154,7 +154,7 @@
 @property (nonatomic) short lastAbsolutePointerReferenceHeight;
 @property (nonatomic) uint64_t lastAbsolutePointerAtMs;
 @property (nonatomic, copy) NSString *lastAbsolutePointerSource;
-@property (atomic) BOOL pendingCoalescedAbsolutePointerDispatch;
+@property (nonatomic) uint64_t freeMouseGeneration;
 @property (atomic) BOOL pendingCoalescedAbsolutePointerValid;
 @property (nonatomic) short pendingCoalescedAbsolutePointerHostX;
 @property (nonatomic) short pendingCoalescedAbsolutePointerHostY;
