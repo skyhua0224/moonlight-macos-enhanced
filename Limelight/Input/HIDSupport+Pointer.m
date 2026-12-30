@@ -206,12 +206,23 @@ static BOOL HIDReadGlobalPointerLocation(CGPoint *location) {
     }
 }
 
+// Every GCMouse button goes through here: a held Command goes to the host first, free mouse syncs the position, and
+// the press is queued behind both and remembered, so that releasing everything lets it go.
 - (void)sendControllerMouseButton:(int)button pressed:(BOOL)pressed {
     if (!self.shouldSendInputEvents) return;
     PML_INPUT_STREAM_CONTEXT inputCtx = HIDInputContext(self);
     if (!inputCtx) return;
-    if (!self.freeMouseSamplingActive) {
+    if (pressed) {
+        if (self.gcPointerModifierHandler) self.gcPointerModifierHandler();
+        self.pressedMouseButtonsMask |= HIDMouseButtonBitForButton(button);
+    } else {
+        self.pressedMouseButtonsMask &= ~HIDMouseButtonBitForButton(button);
+    }
+    dispatch_block_t send = ^{
         LiSendMouseButtonEventCtx(inputCtx, pressed ? BUTTON_ACTION_PRESS : BUTTON_ACTION_RELEASE, button);
+    };
+    if (!self.freeMouseSamplingActive) {
+        HIDDispatchInput(self, inputCtx, send);
         return;
     }
     @synchronized (self.freeMousePointerLock) {
@@ -224,9 +235,7 @@ static BOOL HIDReadGlobalPointerLocation(CGPoint *location) {
             [self sendAbsoluteMousePositionForViewPoint:NSMakePoint(point.x, point.y)
                                          referenceSize:NSMakeSize(map.width, map.height) clampToBounds:YES];
         }
-        HIDDispatchInput(self, inputCtx, ^{
-            LiSendMouseButtonEventCtx(inputCtx, pressed ? BUTTON_ACTION_PRESS : BUTTON_ACTION_RELEASE, button);
-        });
+        HIDDispatchInput(self, inputCtx, send);
     }
 }
 

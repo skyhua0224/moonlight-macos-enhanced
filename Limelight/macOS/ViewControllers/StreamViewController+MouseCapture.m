@@ -1942,8 +1942,7 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
 
         [strongSelf resolveDeferredCommandModifierWithoutRemoteTapWithReason:@"keyboard-chord" event:event];
 
-        // The overlay shortcuts (default ⌃⌥S and ⌃⌥⇧S) are answered here, before the key goes down the responder
-        // chain, so they do not depend on who is first responder at that moment.
+        if ([strongSelf forwardCapturedKeyDown:event]) return nil;
         if ([strongSelf handleOverlayShortcutForEvent:event route:@"local-monitor"]) {
             return nil;
         }
@@ -2206,6 +2205,7 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
     if ([self shouldDeferCommandModifierForShortcutHandlingWithEvent:event]) {
         self.deferredCommandModifierPendingForShortcutTranslation = YES;
         self.deferredCommandModifierForwardedAsHeld = NO;
+        self.deferredCommandModifierEvent = event;
         ++self.deferredCommandModifierDispatchToken;
         Log(LOG_D, @"[diag] deferring command modifier for shortcut translation: %@",
             MLDisconnectEventSummary(event));
@@ -2223,6 +2223,7 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
         if ((relevantModifiers & NSEventModifierFlagCommand) == 0) {
             self.deferredCommandModifierDispatchToken += 1;
             self.deferredCommandModifierPendingForShortcutTranslation = NO;
+            self.deferredCommandModifierEvent = nil;
 
             if (self.deferredCommandModifierForwardedAsHeld) {
                 self.deferredCommandModifierForwardedAsHeld = NO;
@@ -2248,6 +2249,9 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
     }
 
     [self.hidSupport flagsChanged:event];
+    if ((relevantModifiers & NSEventModifierFlagCommand) == 0) {
+        self.commandModifierHeldForPointer = NO;
+    }
 
     StreamShortcut *releaseShortcut = [self streamShortcutForAction:MLShortcutActionReleaseMouseCapture];
     NSEventModifierFlags relevantMods = relevantModifiers;
@@ -2303,6 +2307,7 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
     [self reassertHiddenLocalCursorIfNeededWithReason:@"left-down"];
     [self logMouseClickDiagnosticsForPhase:@"left-down" event:event];
     [self captureFreeMouseIfNeededForEvent:event];
+    [self forwardDeferredCommandModifierForPointerEvent:event reason:@"left-down"];
     [self dispatchMouseButton:BUTTON_LEFT pressed:YES event:event];
     if (!self.isRemoteDesktopMode) {
         [self captureMouse];
@@ -2328,6 +2333,7 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
     }
 
     int button = (event.buttonNumber == 0) ? BUTTON_LEFT : BUTTON_RIGHT;
+    [self forwardDeferredCommandModifierForPointerEvent:event reason:@"right-down"];
     [self dispatchMouseButton:button pressed:YES event:event];
 }
 
@@ -2354,6 +2360,7 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
         return;
     }
     [self captureFreeMouseIfNeededForEvent:event];
+    [self forwardDeferredCommandModifierForPointerEvent:event reason:@"other-down"];
     [self dispatchMouseButton:button pressed:YES event:event];
 }
 
@@ -2505,6 +2512,7 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
         }
     }
 
+    [self forwardDeferredCommandModifierForPointerEvent:event reason:@"scroll"];
     [self.hidSupport scrollWheel:event];
 }
 
@@ -2558,29 +2566,6 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
     return nil;
 }
 
-- (BOOL)shouldDeferCommandModifierForShortcutHandlingWithEvent:(NSEvent *)event {
-    if (event == nil || self.app.host.uuid.length == 0) {
-        return NO;
-    }
-
-    BOOL isCommandKeyEvent = (event.keyCode == kVK_Command || event.keyCode == kVK_RightCommand);
-    NSEventModifierFlags relevantModifiers = MLRelevantShortcutModifiers(event.modifierFlags);
-    if (!isCommandKeyEvent || relevantModifiers != NSEventModifierFlagCommand) {
-        return NO;
-    }
-
-    // In Windows key order mode Command is the held LeftAlt key. It must reach
-    // HIDSupport immediately so a host shortcut can use it for the whole hold.
-    if ([SettingsClass keyboardCompatibilityModeFor:self.app.host.uuid] ==
-        KeyboardCompatibilityModeSwapOptionAndCommand) {
-        return NO;
-    }
-
-    // A bare Command key opens Start on release even in free-mouse mode,
-    // where pointer capture can be disabled while the stream window is key.
-    return YES;
-}
-
 - (void)resolveDeferredCommandModifierWithoutRemoteTapWithReason:(NSString *)reason event:(NSEvent *)event {
     if (!self.deferredCommandModifierPendingForShortcutTranslation) {
         return;
@@ -2588,6 +2573,7 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
 
     self.deferredCommandModifierPendingForShortcutTranslation = NO;
     self.deferredCommandModifierForwardedAsHeld = NO;
+    self.deferredCommandModifierEvent = nil;
     self.deferredCommandModifierDispatchToken += 1;
     Log(LOG_D, @"[diag] deferred command consumed without standalone Win tap: reason=%@ event=%@",
         reason ?: @"(nil)",
@@ -2801,6 +2787,7 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
 
     [self resolveDeferredCommandModifierWithoutRemoteTapWithReason:@"keyboard-equivalent" event:event];
 
+    if ([self forwardCapturedKeyDown:event]) return YES;
     if ([self handleKeyboardTranslationRuleForEvent:event]) {
         return YES;
     }

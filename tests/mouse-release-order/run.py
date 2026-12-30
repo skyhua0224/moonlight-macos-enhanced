@@ -154,6 +154,7 @@ static inline PML_INPUT_STREAM_CONTEXT HIDInputContext(id support) { return &fak
 @property BOOL shouldSendInputEvents;
 @property uint32_t pressedMouseButtonsMask;
 @property BOOL useGCMouse, freeMouseSamplingActive;
+@property (copy) void (^gcPointerModifierHandler)(void);
 @property FakeHost *host;
 @property FakeTouchpad *precisionTouchpad;
 @property (copy) BOOL (^directTouchGCMouseButtonGate)(int, BOOL, NSTimeInterval);
@@ -340,6 +341,27 @@ int main(void) { @autoreleasepool {
         NSString *name = [NSString stringWithFormat:@"gcmouse-aux-buttons: a mouse with %d side button(s) registers", count.intValue];
         expect(name.UTF8String, !raised, why);
         if (raised) continue;
+        dispatch_semaphore_t gate = dispatch_semaphore_create(0);
+        dispatch_async(hid.inputQueue, ^{
+            dispatch_semaphore_wait(gate, DISPATCH_TIME_FOREVER);
+            [sent addObject:@"MODIFIER"];
+        });
+        FakeButton *left = mouse.mouseInput.leftButton;
+        left.pressedChangedHandler(left, 1, YES);
+        left.pressedChangedHandler(left, 0, NO);
+        dispatch_semaphore_signal(gate);
+        NSString *order = drainSent(hid);
+        expect("GC buttons follow queued modifiers", [order isEqual:@"MODIFIER | PRESS   1 | RELEASE 1"], order);
+        __weak HIDSupport *target = hid;
+        hid.gcPointerModifierHandler = ^{ dispatch_async(target.inputQueue, ^{ [sent addObject:@"COMMAND"]; }); };
+        left.pressedChangedHandler(left, 1, YES);
+        hid.shouldSendInputEvents = NO;
+        [hid releaseAllPressedMouseButtons];
+        order = drainSent(hid);
+        expect("a held Command goes before a GC press, which release-all lets go",
+               [order isEqual:@"COMMAND | PRESS   1 | RELEASE 1"], order);
+        hid.shouldSendInputEvents = YES;
+        hid.gcPointerModifierHandler = nil;
         for (int i = 0; i < count.intValue; i++) {
             aux[i].pressedChangedHandler(aux[i], 1, YES);
             aux[i].pressedChangedHandler(aux[i], 0, NO);

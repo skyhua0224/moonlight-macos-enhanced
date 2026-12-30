@@ -230,11 +230,9 @@ static HIDKeyboardPhysicalModifierMask HIDEffectivePhysicalModifierMaskForEvent(
         return physicalMask;
     }
 
-    // A flagsChanged event describes one physical modifier transition. The
-    // per-key state above is authoritative for that transition. Aggregate
-    // device-independent flags are also needed when a deferred Command edge
-    // is followed by another modifier edge.
+    // A queued release can still carry flags from before the physical modifier went up.
     NSEventModifierFlags modifierFlags = event.modifierFlags;
+    if (event.type == NSEventTypeKeyUp) modifierFlags &= ~(NSEventModifierFlagControl | NSEventModifierFlagOption);
 
     if ((modifierFlags & NSEventModifierFlagShift) != 0 &&
         (physicalMask & (HIDKeyboardPhysicalModifierMaskLeftShift | HIDKeyboardPhysicalModifierMaskRightShift)) == 0) {
@@ -404,9 +402,7 @@ static short HIDVirtualKeyForTypedCharacter(UniChar character) {
 @end
 
 @implementation HIDSupport {
-    // Mac key code -> packed (VK, flags) of the key-down that is still held.
-    // Guarded by _pressedKeyPairsLock; written from key events, drained by
-    // releaseAllModifierKeys.
+    // Mac key code -> held (VK, flags), guarded by _pressedKeyPairsLock.
     NSMutableDictionary<NSNumber *, NSNumber *> *_pressedKeyPairs;
     NSLock *_pressedKeyPairsLock;
     MLPointerSampling _freeMouseSampling;
@@ -1162,6 +1158,9 @@ static int HIDPadFamilyOfDevice(IOHIDDeviceRef device) {
         : ((event.modifierFlags & modifierFlag) != 0);
     if (pressed) {
         self.keyboardPhysicalModifierSourceMask |= mask;
+        if (self.keyboardDeferredShortcutTranslationCommandMask && modifierFlag == NSEventModifierFlagCommand) {
+            self.keyboardDeferredShortcutTranslationCommandMask |= mask;
+        }
     } else {
         self.keyboardPhysicalModifierSourceMask &= ~mask;
         self.keyboardDeferredShortcutTranslationCommandMask &= ~mask;
@@ -1392,9 +1391,7 @@ static unsigned short HIDPositionalKeyCode(unsigned short macKeyCode) {
     self.keyboardCommandEdgeHeld = (event.modifierFlags & NSEventModifierFlagCommand) != 0;
 }
 
-// A key event can claim Command in its flags with no Command edge behind it: another app posts Command+C to read a
-// selection and sends no modifier key. Such a Command lasts as long as the event, so it is not held on the host past
-// the key up (#144). Platform state cannot tell the two apart, because a posted event updates it too.
+// A posted Command chord with no physical edge ends on key-up (#144).
 - (BOOL)eventCarriesCommandWithoutPhysicalEdge:(NSEvent *)event {
     if ((event.modifierFlags & NSEventModifierFlagCommand) == 0 || self.keyboardCommandEdgeHeld) {
         return NO;
@@ -1539,7 +1536,9 @@ static unsigned short HIDPositionalKeyCode(unsigned short macKeyCode) {
 }
 
 - (void)releaseAllModifierKeys {
-    // Send asynchronously to avoid blocking the main thread if the connection is dead
+    dispatch_block_t reset = self.keyboardResetHandler;
+    if (reset && NSThread.isMainThread) reset();
+    else if (reset) dispatch_async(dispatch_get_main_queue(), reset);
     self.keyboardPhysicalModifierSourceMask = 0;
     self.keyboardRemoteModifierMask = 0;
     self.keyboardDeferredShortcutTranslationCommandMask = 0;

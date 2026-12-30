@@ -1783,7 +1783,7 @@ static NSString *MLDynamicHdrFallbackDisplayName(int fallback) {
         self.activeStreamGeneration += 1;
         reconnectGeneration = self.activeStreamGeneration;
     }
-
+    [self.hidSupport releaseAllModifierKeys];
     Log(LOG_I, @"[diag] Reconnect requested: reason=%@", reason ?: @"unknown");
     self.reconnectAttemptCount += 1;
     NSString *msg = [NSString stringWithFormat:MLString(@"Reconnecting… (%ld)", nil), (long)self.reconnectAttemptCount];

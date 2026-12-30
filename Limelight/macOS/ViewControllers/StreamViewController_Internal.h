@@ -493,6 +493,8 @@ static const NSTimeInterval MLStatsOverlayRefreshIntervalSec = 0.5;
 @property (nonatomic) BOOL deferredCommandModifierPendingForShortcutTranslation;
 @property (nonatomic) BOOL deferredCommandModifierForwardedAsHeld;
 @property (nonatomic) NSUInteger deferredCommandModifierDispatchToken;
+@property (nonatomic, strong) NSEvent *deferredCommandModifierEvent;
+@property (nonatomic) BOOL commandModifierHeldForPointer;
 
 @property (nonatomic) BOOL savedPresentationOptionsValid;
 @property (nonatomic) NSApplicationPresentationOptions savedPresentationOptions;
@@ -623,14 +625,8 @@ static const NSTimeInterval MLStatsOverlayRefreshIntervalSec = 0.5;
 
 @interface StreamViewController (MouseCaptureInternal)
 - (void)prepareCoreHIDFreeMouseStateForFocusRegainWithReason:(NSString *)reason;
-- (KeyboardTranslationRule *)keyboardTranslationRuleMatchingEvent:(NSEvent *)event;
-- (BOOL)performKeyboardTranslationLocalAction:(NSString *)action;
-- (BOOL)handleKeyboardTranslationRuleForEvent:(NSEvent *)event;
-- (BOOL)handleOverlayShortcutForEvent:(NSEvent *)event route:(NSString *)route;
-- (BOOL)handleReleaseMouseCaptureKeyShortcutForEvent:(NSEvent *)event route:(NSString *)route;
-- (BOOL)shouldDeferCommandModifierForShortcutHandlingWithEvent:(NSEvent *)event;
-- (void)resolveDeferredCommandModifierWithoutRemoteTapWithReason:(NSString *)reason event:(NSEvent *)event;
 @end
+#import "StreamViewController+KeyboardRouting.h"
 @interface StreamViewController (MenuUI) <MLStreamScopedCallbackOwner, NSMenuDelegate>
 - (void)startRemoteDisplayScaleForCurrentSession;
 - (void)endRemoteDisplayScaleSession;

@@ -136,6 +136,8 @@ jobs:
         sh tests/key-routing/run.sh
         python3 tests/key-repeat/run.py
         python3 tests/key-synthetic-command/run.py
+        python3 tests/command-pointer/run.py
+        python3 tests/pair-request/run.py
 
     - name: System shortcut capture tests
       if: matrix.variant == 'arm64'
