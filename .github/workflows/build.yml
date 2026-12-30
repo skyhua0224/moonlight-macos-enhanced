@@ -101,6 +101,9 @@ jobs:
     - name: SDR presentation colour-space test
       run: sh tests/sdr-colorspace/run.sh
 
+    - name: Metal presentation timing tests
+      run: python3 tests/metal-presentation/run.py
+
     # The Bonjour search must not run with the auto-discovery switch off, nor while the host list is out of sight.
     - name: mDNS search policy tests
       if: matrix.variant == 'arm64'
