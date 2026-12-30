@@ -574,6 +574,11 @@ highFreqMotor:(unsigned short)highFreqMotor {
         if ([weakSelf isOurWindowTheWindowInNotiifcation:note]) {
             weakSelf.fullscreenTransitionInProgress = NO;
             [weakSelf logCurrentWindowStateWithContext:@"window-did-enter-fullscreen"];
+            if (note.object && weakSelf.closeOnLateFullscreenExitWindow == note.object) {
+                weakSelf.closeOnLateFullscreenExitWindow = nil;
+                [weakSelf requestSafeCloseOfStreamWindow];
+                return;
+            }
             if (weakSelf.pendingCloseWindowAfterFullscreenExit) {
                 // Disconnect raced entry. Leave only this Space, on the next turn.
                 NSUInteger token = weakSelf.fullscreenCloseToken;

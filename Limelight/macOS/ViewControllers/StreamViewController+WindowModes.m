@@ -691,7 +691,7 @@ static const NSTimeInterval MLStreamDisconnectCloseDeadlineSeconds = 0.8;
                     target.contentViewController != owner || owner.presentationWindowController.window != target) {
                     return;
                 }
-                if (target.styleMask & NSWindowStyleMaskFullScreen) {
+                if (owner.fullscreenTransitionInProgress || (target.styleMask & NSWindowStyleMaskFullScreen)) {
                     // A stuck Space must remain interactive, never force a
                     // second toggle or close a window mid-transition.
                     [owner recoverFullscreenClose:target timedOut:YES];
@@ -742,8 +742,20 @@ static const NSTimeInterval MLStreamDisconnectCloseDeadlineSeconds = 0.8;
     [self recoverFullscreenClose:window timedOut:NO];
 }
 
-- (void)recoverFullscreenClose:(NSWindow *)window timedOut:(BOOL)timedOut {
+// macos-windowdidfailtoenterfullscreen-1230: no didEnter will continue the close.
+- (void)windowDidFailToEnterFullScreen:(NSWindow *)window {
+    if (!window || window.contentViewController != self || self.presentationWindowController.window != window) return;
     self.fullscreenTransitionInProgress = NO;
+    if (!self.pendingCloseWindowAfterFullscreenExit && self.closeOnLateFullscreenExitWindow != window) return;
+    self.pendingCloseWindowAfterFullscreenExit = NO;
+    self.closeOnLateFullscreenExitWindow = nil;
+    [self prepareStreamWindowForSafeClose:window];
+    [window close];
+}
+
+- (void)recoverFullscreenClose:(NSWindow *)window timedOut:(BOOL)timedOut {
+    if (!window || window.contentViewController != self || self.presentationWindowController.window != window) return;
+    if (!timedOut) self.fullscreenTransitionInProgress = NO;
     // A timeout still permits didExit to finish the close. A real failure
     // cancels that intent, even if AppKit reports it after the timeout.
     self.closeOnLateFullscreenExitWindow = timedOut ? window : nil;
