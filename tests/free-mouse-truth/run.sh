@@ -1,6 +1,4 @@
 #!/bin/sh
-# Builds and runs the free-mouse virtual cursor test with a plain C compiler. Production code:
-# Limelight/Input/FreeMouseVirtualCursor.h, the same header HIDSupport+Pointer.m uses.
 set -e
 dir=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$dir/../.." && pwd)

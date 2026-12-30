@@ -306,19 +306,10 @@ static const NSTimeInterval MLStatsOverlayRefreshIntervalSec = 0.5;
 @property (nonatomic) NSUInteger inputDiagnosticsAbsoluteDuplicateSkips;
 @property (nonatomic) NSUInteger inputDiagnosticsCoreHIDRawEvents;
 @property (nonatomic) NSUInteger inputDiagnosticsCoreHIDDispatches;
-// The free mouse (CoreHID virtual cursor): how long mouse events waited for the main thread, and the position
-// corrections that went to the host. Main thread only.
 @property (nonatomic) NSUInteger inputDiagnosticsFreeMouseEventAgeCount;
 @property (nonatomic) double inputDiagnosticsFreeMouseEventAgeSumMs;
 @property (nonatomic) double inputDiagnosticsFreeMouseEventAgeMaxMs;
 @property (nonatomic) NSUInteger inputDiagnosticsFreeMouseEventAgeOver8Ms;
-@property (nonatomic) NSUInteger inputDiagnosticsFreeMouseCorrections;
-@property (nonatomic) NSUInteger inputDiagnosticsFreeMouseLiveReconciles;
-@property (nonatomic) NSUInteger inputDiagnosticsFreeMouseLiveCorrections;
-@property (nonatomic) double inputDiagnosticsFreeMouseLiveMaxDrift;
-@property (nonatomic) double inputDiagnosticsFreeMouseLiveMapMaxError;
-@property (nonatomic) double inputDiagnosticsFreeMouseCorrectionMaxDrift;
-@property (nonatomic) NSTimeInterval inputDiagnosticsFreeMouseCorrectionLastLogUptime;
 @property (nonatomic) NSUInteger inputDiagnosticsSuppressedRelativeEvents;
 @property (nonatomic) NSInteger inputDiagnosticsRawRelativeDeltaX;
 @property (nonatomic) NSInteger inputDiagnosticsRawRelativeDeltaY;
@@ -765,11 +756,10 @@ static const NSTimeInterval MLStatsOverlayRefreshIntervalSec = 0.5;
                                         clampToBounds:(BOOL)clampToBounds
                                                reason:(NSString *)reason;
 - (void)reassertHiddenLocalCursorIfNeededWithReason:(NSString *)reason;
-- (void)prepareCoreHIDVirtualCursorForSystemPointerSyncIfNeeded;
+- (void)prepareCoreHIDSystemPointerSyncIfNeeded;
 - (void)syncRemoteCursorToCurrentPointerClamped;
 - (void)syncRemoteCursorToViewPoint:(NSPoint)viewPoint clampToBounds:(BOOL)clampToBounds;
-- (void)reconcileHybridFreeMouseAnchorToCurrentPointer;
-- (void)reconcileHybridFreeMouseAnchorToCurrentPointerForEvent:(NSEvent *)event;
+- (void)refreshFreeMouseMap;
 - (void)syncRemoteCursorToMouseEvent:(NSEvent *)event clampToBounds:(BOOL)clampToBounds;
 - (MLFreeMouseExitEdge)freeMouseExitEdgeForEvent:(NSEvent *)event;
 - (BOOL)shouldUncaptureFreeMouseForEdgeEvent:(NSEvent *)event;

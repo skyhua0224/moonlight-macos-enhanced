@@ -27,13 +27,6 @@ typedef void (^HIDFreeMouseAbsoluteSyncHandler)(void);
 @property(nonatomic) NSInteger rawRelativeDeltaY;
 @property(nonatomic) NSInteger sentRelativeDeltaX;
 @property(nonatomic) NSInteger sentRelativeDeltaY;
-/// Free mouse: reconciles of the virtual cursor against the live pointer made on the CoreHID thread, how many of them
-/// sent a correction, the largest drift (view points) found by one, and the largest disagreement between the live
-/// pointer map and the pointer the main thread read (view points).
-@property(nonatomic) NSUInteger freeMouseLiveReconciles;
-@property(nonatomic) NSUInteger freeMouseLiveCorrections;
-@property(nonatomic) double freeMouseLiveMaxDrift;
-@property(nonatomic) double freeMouseLiveMapMaxError;
 @end
 
 @interface HIDSupport : NSObject
@@ -86,13 +79,10 @@ typedef void (^HIDFreeMouseAbsoluteSyncHandler)(void);
 @property(nonatomic, assign) void *inputContext;
 @property(nonatomic, copy) HIDFreeMouseAbsoluteSyncHandler freeMouseAbsoluteSyncHandler;
 
-/// Main thread: the pointer is at `viewPoint` in the stream view now. Calibrates the map that lets the CoreHID thread
-/// read the pointer in view coordinates without the main thread (FreeMouseLivePointer.h).
-- (void)updateFreeMouseLivePointerMapWithViewPoint:(NSPoint)viewPoint
-                                     referenceSize:(NSSize)referenceSize
-                                       viewFlipped:(BOOL)viewFlipped;
+- (void)updateFreeMouseMapWithGlobalOrigin:(CGPoint)origin size:(NSSize)size flipped:(BOOL)flipped;
 /// Main thread: the map is no longer valid (the pointer is not the stream's: capture released, menu, outside the view).
 - (void)invalidateFreeMouseLivePointerMap;
+- (BOOL)sampleFreeMouseMotion;
 
 - (instancetype)init:(TemporaryHost *)host;
 
@@ -129,9 +119,6 @@ typedef void (^HIDFreeMouseAbsoluteSyncHandler)(void);
 - (BOOL)shouldUseAbsolutePointerPathForCurrentConfiguration;
 - (BOOL)shouldUseCoreHIDFreeMouseAbsoluteSyncForCurrentConfiguration;
 - (BOOL)hasRecentCoreHIDMouseMovement;
-/// hasRecentCoreHIDMouseMovement read once for an AppKit mouse event: the first caller for the event reads it and
-/// later callers for the same event get that answer, so the reconciliation and the event dispatch cannot disagree.
-- (BOOL)hasRecentCoreHIDMouseMovementForAppKitEvent:(NSEvent *)event;
 /// The CoreHID mouse state for the log: Input Monitoring, the devices it matched, and whether it was found silent.
 - (NSString *)coreHIDDiagnosticSummary;
 
@@ -164,20 +151,7 @@ typedef void (^HIDFreeMouseAbsoluteSyncHandler)(void);
 - (void)mouseDown:(NSEvent *)event withButton:(int)button;
 - (void)mouseUp:(NSEvent *)event withButton:(int)button;
 - (void)mouseMoved:(NSEvent *)event;
-- (void)setFreeMouseVirtualCursorActive:(BOOL)active;
-- (void)resetFreeMouseVirtualCursorState;
-- (void)updateFreeMouseVirtualCursorAnchorWithViewPoint:(NSPoint)viewPoint
-                                          referenceSize:(NSSize)referenceSize;
-- (BOOL)reconcileFreeMouseVirtualCursorToViewPoint:(NSPoint)viewPoint
-                                     referenceSize:(NSSize)referenceSize
-                               correctionThreshold:(CGFloat)correctionThreshold;
-/// Same, and reports how far (view points, larger axis) the virtual cursor was from `viewPoint` before it was re-anchored.
-- (BOOL)reconcileFreeMouseVirtualCursorToViewPoint:(NSPoint)viewPoint
-                                     referenceSize:(NSSize)referenceSize
-                               correctionThreshold:(CGFloat)correctionThreshold
-                                          driftOut:(nullable double *)driftOut;
-- (BOOL)getFreeMouseVirtualCursorPoint:(NSPoint *)viewPoint
-                         referenceSize:(NSSize *)referenceSize;
+- (void)setFreeMousePointerActive:(BOOL)active;
 - (void)sendAbsoluteMousePositionForViewPoint:(NSPoint)viewPoint
                                 referenceSize:(NSSize)referenceSize
                                 clampToBounds:(BOOL)clampToBounds;

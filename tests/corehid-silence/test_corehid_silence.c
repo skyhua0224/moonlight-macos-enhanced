@@ -6,7 +6,7 @@
 #include <stdio.h>
 
 #include "CoreHIDSilence.h"
-#include "FreeMouseVirtualCursor.h"
+#include "FreeMouseLivePointer.h"
 
 static int failures = 0;
 #define CHECK(cond, ...)                                              \
@@ -21,26 +21,22 @@ static int failures = 0;
 
 typedef struct {
     unsigned moves;
-    unsigned absoluteSends;
-    unsigned relativeSends; // the app no longer sends a relative move for a hybrid AppKit event: always 0
-    unsigned skipped;
+    MLPointerSampling sampling;
+    unsigned reads;
     unsigned verdicts;
     uint64_t verdictAtMs;
 } Tally;
 
-// What HIDSupport does with one AppKit move: the decision, then what it sends.
 static void appKitMove(MLCoreHIDSilence *state, Tally *tally, uint64_t nowMs, bool coreHIDRecent) {
     tally->moves++;
-    MLCoreHIDAppKitMoveAction action = MLCoreHIDDecideAppKitMove(state, coreHIDRecent, nowMs);
-    if (action.markSilent) {
+    double now = nowMs / 1000.0;
+    if (coreHIDRecent) MLPointerReadDue(&tally->sampling, now, true);
+    if (MLPointerReadDue(&tally->sampling, now, true)) tally->reads++;
+    if (MLCoreHIDSilenceNoteAppKitMove(state, nowMs)) {
         tally->verdicts++;
         tally->verdictAtMs = nowMs;
     }
-    if (action.sendAbsolute) {
-        tally->absoluteSends++;
-    } else {
-        tally->skipped++;
-    }
+
 }
 
 static void testSilentCoreHID(void) {
@@ -55,9 +51,7 @@ static void testSilentCoreHID(void) {
     CHECK(state.silent, "silent");
     CHECK(tally.verdictAtMs >= 1000 + MLCoreHIDSilenceGraceMs && tally.verdictAtMs <= 1000 + MLCoreHIDSilenceGraceMs + 2,
           "verdict after the grace period, at %llu", (unsigned long long)tally.verdictAtMs);
-    CHECK(tally.absoluteSends == tally.moves, "exactly one send per event: %u sends for %u events",
-          tally.absoluteSends, tally.moves);
-    CHECK(tally.relativeSends == 0, "never a relative move");
+    CHECK(tally.reads > 0 && tally.reads <= tally.moves, "AppKit samples");
 }
 
 static void testSilentCoreHIDAtTrackpadRate(void) {
@@ -85,8 +79,7 @@ static void testHealthyCoreHID(void) {
     }
     CHECK(tally.verdicts == 0, "no verdict");
     CHECK(!state.silent, "not silent");
-    CHECK(tally.absoluteSends == 0 && tally.relativeSends == 0, "nothing sent for the AppKit copy of CoreHID motion");
-    CHECK(tally.skipped == tally.moves, "all skipped");
+    CHECK(tally.reads == 0, "coincident reports share a read");
 }
 
 static void testCoreHIDStopsAfterWorking(void) {
@@ -104,8 +97,7 @@ static void testCoreHIDStopsAfterWorking(void) {
         appKitMove(&state, &trackpad, t, false);
     }
     CHECK(trackpad.verdicts == 0, "CoreHID did deliver once: no verdict");
-    CHECK(trackpad.absoluteSends == trackpad.moves, "each trackpad move sent once as a position");
-    CHECK(trackpad.relativeSends == 0, "never relative");
+    CHECK(trackpad.reads == trackpad.moves, "trackpad samples");
 }
 
 static void testStrayEventsNeverDecide(void) {
@@ -154,7 +146,7 @@ static void testDeliveryClearsVerdict(void) {
         MLCoreHIDSilenceNoteDelivery(&state);
         appKitMove(&state, &after, t + 3, true);
     }
-    CHECK(after.verdicts == 0 && after.absoluteSends == 0, "healthy again");
+    CHECK(after.verdicts == 0 && after.reads == 0, "healthy again");
 }
 
 static void testClockGoingBackwardsIsSafe(void) {
@@ -170,42 +162,19 @@ static void testClockGoingBackwardsIsSafe(void) {
 // each event was sent as a relative move and, since the virtual cursor never moved, also as a position correction
 // (the log counted rel=1443 abs=1436 corrections=1432). After it: one position per event, none of the other two.
 static void testIssue87Replay(void) {
-    const double width = 1920.0, height = 1080.0, threshold = 1.5; // the app's correction threshold
     const int events = 1473;
     const double stepMs = 2000.0 / events * 1.45; // about 2.9 s
 
-    // Before: every AppKit event is sent relative, then the virtual cursor is reconciled against the pointer.
-    MLFreeMouseVirtualCursor cursor;
-    MLFreeMouseVirtualCursorReset(&cursor);
-    unsigned oldRelative = 0, oldCorrections = 0;
-    // After: the decision above.
     MLCoreHIDSilence state;
     MLCoreHIDSilenceReset(&state);
     Tally fixedTally = {0};
 
     for (int i = 0; i < events; i++) {
-        double angle = i * 0.012;
-        MLFreeMousePoint pointer = {960.0 + 420.0 * cos(angle), 540.0 + 300.0 * sin(angle)};
-        // before
-        oldRelative++;
-        double drift = 0.0;
-        if (MLFreeMouseVirtualCursorReconcile(&cursor, pointer, width, height, true, threshold, &drift)) {
-            oldCorrections++;
-        }
-        // after
         appKitMove(&state, &fixedTally, 5000 + (uint64_t)(i * stepMs), false);
     }
 
-    CHECK(oldCorrections >= (unsigned)(events * 0.9),
-          "the old path corrects almost every event, as in the log: %u of %d", oldCorrections, events);
-    CHECK(oldRelative + oldCorrections > (unsigned)(events * 1.9),
-          "the old path sends about two things per event: %u for %d events", oldRelative + oldCorrections, events);
-    CHECK(fixedTally.absoluteSends == (unsigned)events,
-          "the fixed path sends one position per event: %u", fixedTally.absoluteSends);
-    CHECK(fixedTally.relativeSends == 0, "the fixed path sends no relative move");
-    CHECK(fixedTally.verdicts == 1, "and CoreHID is taken as unavailable once");
-    printf("issue 87 replay: before %u relative + %u corrections for %d events; after %u positions\n",
-           oldRelative, oldCorrections, events, fixedTally.absoluteSends);
+    CHECK(fixedTally.reads == (unsigned)events, "one sample per separated event");
+    CHECK(fixedTally.verdicts == 1, "silence detected once");
 }
 
 int main(void) {

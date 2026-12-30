@@ -10,7 +10,6 @@
 #import "Ticks.h"
 #import "HIDSupportRumbleTypes.h"
 #import "MLPrecisionTouchpad.h"
-#import "FreeMouseVirtualCursor.h"
 #import "FreeMouseLivePointer.h"
 #import "CoreHIDSilence.h"
 
@@ -107,9 +106,6 @@
 /// after the driver is gone.
 @property (nonatomic, copy) NSString *lastCoreHIDDiagnosticSummary;
 @property (nonatomic) BOOL coreHIDMouseRuntimeFailed;
-/// The event hasRecentCoreHIDMouseMovementForAppKitEvent: last answered for, and its answer (main thread only).
-@property (nonatomic, weak) NSEvent *coreHIDRecencyEvent;
-@property (nonatomic) BOOL coreHIDRecencyEventAnswer;
 @property (nonatomic) NSUInteger keyboardPhysicalModifierSourceMask;
 @property (nonatomic) NSUInteger keyboardRemoteModifierMask;
 @property (nonatomic) NSUInteger keyboardDeferredShortcutTranslationCommandMask;
@@ -120,19 +116,12 @@
 @property (nonatomic) dispatch_queue_t inputQueue;
 @property (nonatomic, strong) MLPrecisionTouchpad *precisionTouchpad;
 @property (atomic) uint64_t suppressRelativeMouseUntilMs;
-@property (nonatomic, strong) NSObject *freeMouseVirtualCursorLock;
-@property (atomic) BOOL freeMouseVirtualCursorRequestedActive;
-@property (nonatomic) NSSize freeMouseVirtualCursorReferenceSize;
-/// The virtual cursor itself (FreeMouseVirtualCursor.h). Read and written only under freeMouseVirtualCursorLock.
-- (MLFreeMouseVirtualCursor *)freeMouseVirtualCursorState;
-/// The live pointer map (FreeMouseLivePointer.h) and when the CoreHID thread last reconciled against it. Read and
-/// written only under freeMouseVirtualCursorLock.
+@property (nonatomic, strong) NSObject *freeMousePointerLock;
+@property (atomic) BOOL freeMousePointerActive;
 - (MLLivePointerMap *)freeMouseLivePointerMapState;
-@property (nonatomic) NSTimeInterval freeMouseLiveReconcileLastUptime;
-/// CoreHID thread, once per raw movement: reconciles the virtual cursor against the pointer as it is now, at most every
-/// 4 ms, so the cursor does not wait for the main thread's mouse events.
-- (void)reconcileFreeMouseVirtualCursorFromLivePointerIfDue;
-/// Whether the CoreHID mouse is silent (CoreHIDSilence.h). Read and written only under freeMouseVirtualCursorLock.
+- (MLPointerSampling *)freeMouseSamplingState;
+@property (nonatomic) BOOL freeMouseTailScheduled;
+/// Whether the CoreHID mouse is silent (CoreHIDSilence.h). Read and written only under freeMousePointerLock.
 - (MLCoreHIDSilence *)coreHIDSilenceState;
 /// Stops using CoreHID for the free mouse after the silence verdict: the absolute pointer path, with the reason logged.
 - (void)markCoreHIDMouseSilent;
@@ -159,10 +148,6 @@
 @property (nonatomic) NSInteger inputDiagnosticsRawRelativeDeltaY;
 @property (nonatomic) NSInteger inputDiagnosticsSentRelativeDeltaX;
 @property (nonatomic) NSInteger inputDiagnosticsSentRelativeDeltaY;
-@property (nonatomic) NSUInteger inputDiagnosticsFreeMouseLiveReconciles;
-@property (nonatomic) NSUInteger inputDiagnosticsFreeMouseLiveCorrections;
-@property (nonatomic) double inputDiagnosticsFreeMouseLiveMaxDrift;
-@property (nonatomic) double inputDiagnosticsFreeMouseLiveMapMaxError;
 @property (nonatomic) short lastAbsolutePointerHostX;
 @property (nonatomic) short lastAbsolutePointerHostY;
 @property (nonatomic) short lastAbsolutePointerReferenceWidth;
@@ -267,11 +252,6 @@
 - (void)registerMouseCallbacks:(GCMouse *)mouse API_AVAILABLE(macos(11.0));
 - (void)unregisterMouseCallbacks:(GCMouse *)mouse API_AVAILABLE(macos(11.0));
 - (BOOL)initializeDisplayLink;
-- (BOOL)dispatchVirtualFreeMouseDeltaX:(double)deltaX
-                                deltaY:(double)deltaY
-                             sourceTag:(NSString *)sourceTag;
-- (BOOL)getFreeMouseVirtualCursorPoint:(NSPoint *)viewPoint
-                         referenceSize:(NSSize *)referenceSize;
 @end
 
 @interface HIDSupport (RumbleInternal)
@@ -566,33 +546,6 @@ static inline BOOL HIDAbsoluteMouseReferenceForEvent(NSEvent *event,
 
     NSView *contentView = event.window.contentView;
     NSPoint convertedPoint = [contentView convertPoint:event.locationInWindow fromView:nil];
-    NSSize boundsSize = contentView.bounds.size;
-    if (!isfinite(convertedPoint.x) || !isfinite(convertedPoint.y) ||
-        !isfinite(boundsSize.width) || !isfinite(boundsSize.height)) {
-        return NO;
-    }
-
-    if (viewPoint != NULL) {
-        *viewPoint = convertedPoint;
-    }
-    if (referenceSize != NULL) {
-        *referenceSize = boundsSize;
-    }
-
-    return YES;
-}
-
-static inline BOOL HIDAbsoluteMouseReferenceForCurrentPointer(NSWindow *window,
-                                                              NSPoint *viewPoint,
-                                                              NSSize *referenceSize) {
-    if (window == nil || window.contentView == nil) {
-        return NO;
-    }
-
-    NSView *contentView = window.contentView;
-    NSPoint screenPoint = [NSEvent mouseLocation];
-    NSPoint windowPoint = [window convertPointFromScreen:screenPoint];
-    NSPoint convertedPoint = [contentView convertPoint:windowPoint fromView:nil];
     NSSize boundsSize = contentView.bounds.size;
     if (!isfinite(convertedPoint.x) || !isfinite(convertedPoint.y) ||
         !isfinite(boundsSize.width) || !isfinite(boundsSize.height)) {

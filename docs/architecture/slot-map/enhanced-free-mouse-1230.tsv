@@ -1,0 +1,2 @@
+Slot	Module	Alternatives	Backend	Adapter	Sources	Reference	Result	Target	Reuse	State
+input.pointer	HIDSupport	AppKit fallback	macOS Quartz	none	macos-apple-cgevent-location-20261119,macos-apple-nsscreen-screens-20261230	46650e13 mouse.cpp:177	0 reverse steps at 8 kHz	0 reverse steps	live pointer map	synthetic replay
