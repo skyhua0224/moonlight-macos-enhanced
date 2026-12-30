@@ -406,14 +406,12 @@ static const NSString* HTTPS_PORT = @"47984";
     __block NSData* requestResp = nil;
     __block NSHTTPURLResponse* httpAnswer = nil;
     dispatch_semaphore_t requestLock = dispatch_semaphore_create(0);
-    
-    // Errors and responses can include the entire pairing URL.
+
     BOOL pairing = [request.request.URL.path isEqualToString:@"/pair"];
     if (!pairing) Log(LOG_D, @"Making Request: %@", request);
     __weak typeof(self) weakSelf = self;
     NSURLSessionDataTask* task = nil;
-    // The task is made under the same lock abandonRequests takes before it invalidates the session: a task made on an
-    // invalidated session raises, so either the flag is seen here or the invalidation comes after the task exists.
+    // Serialize task creation with abandonRequests: creating a task on an invalidated session raises.
     @synchronized ([self requestLockObject]) {
         if (_abandoned) {
             task = nil;
