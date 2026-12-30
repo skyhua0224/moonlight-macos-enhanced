@@ -173,7 +173,10 @@ static const NSInteger MLDisplayModeFreeWindow = 3;
 }
 
 - (void)windowDidChangeScreen:(NSNotification *)notification {
-    if (notification.object == self.view.window) [self refreshFreeMouseMap];
+    if (notification.object != self.view.window) return;
+    [self refreshFreeMouseMap];
+    // Another display may report presentation times differently.
+    [self.streamMan.connection.renderer resetDisplayTiming];
 }
 
 #pragma mark - NSWindowDelegate

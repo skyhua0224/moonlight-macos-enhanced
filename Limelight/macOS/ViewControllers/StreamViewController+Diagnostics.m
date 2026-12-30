@@ -1112,16 +1112,10 @@ static NSString *MLDynamicHdrFallbackDisplayName(int fallback) {
                                  stats.receivedBytes != self.streamHealthLastReceivedBytes);
     BOOL hasPayloadInFreshWindow = (statsFresh || !statsTimestampValid) && hasPayloadInWindow;
 
-    if (self.waitingForFirstRenderedFrame && self.streamMan.connection.renderer.hasPresentedVideo) {
-        self.waitingForFirstRenderedFrame = NO;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            self.streamView.statusText = nil;
-            // The renderer inserts its views into the stream view; keep controls above them.
-            [self bringStreamControlsToFront];
-            [self requestStreamMenuEntrypointsVisibilityUpdate];
-        });
-        Log(LOG_I, @"[diag] First rendered frame observed; clearing startup loading indicator");
-        [self logStartupSummary];
+    if (self.waitingForFirstRenderedFrame) {
+        VideoDecoderRenderer *startupRenderer = self.streamMan.connection.renderer;
+        if (startupRenderer.hasPresentedVideo) [self finishWaitingForFirstRenderedFrameVia:@"diagnostics"];
+        else if (startupRenderer.canDismissMetalStartupOverlay) [self finishWaitingForFirstRenderedFrameVia:nil];
     }
 
     if (hasPayloadInFreshWindow || hasProgressSinceLast) {
