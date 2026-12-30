@@ -67,7 +67,9 @@
 }
 
 static NSLock *sRttLock;
-static NSMutableDictionary<NSString *, NSDictionary *> *sRttCache;       // address -> @{ms, when}
+static NSMutableDictionary<NSString *, NSDictionary *> *sRttCache;
+static NSMutableSet<NSString *> *sMeasuring;
+static BOOL sHostPageActive;
 static NSMutableDictionary<NSString *, NSMutableArray<NSNumber *> *> *sStreamRecent;   // "uuid|address" -> recent samples
 static NSDate *sStreamSaved;
 static dispatch_queue_t sRttWriter;
@@ -75,19 +77,21 @@ static dispatch_queue_t sRttWriter;
 + (void)load {
     sRttLock = [[NSLock alloc] init];
     sRttCache = [NSMutableDictionary dictionary];
+    sMeasuring = [NSMutableSet set];
     sStreamRecent = [NSMutableDictionary dictionary];
     sRttWriter = dispatch_queue_create("std.skyhua.rtt-writer", DISPATCH_QUEUE_SERIAL);
 }
 
-+ (NSNumber * _Nullable)appRttMsForAddress:(NSString *)address probeTotalMs:(int)probeTotalMs {
++ (void)setHostPageActive:(BOOL)active {
+    [sRttLock lock];
+    sHostPageActive = active;
+    host_app_rtt_set_active(active);
+    [sRttLock unlock];
+}
+
++ (NSNumber * _Nullable)appRttMsForAddress:(NSString *)address hostUUID:(NSString *)uuid probeTotalMs:(int)probeTotalMs {
     if (![address isKindOfClass:[NSString class]] || address.length == 0) {
         return nil;
-    }
-    [sRttLock lock];
-    NSDictionary *cached = sRttCache[address.lowercaseString];
-    [sRttLock unlock];
-    if (cached != nil && -[(NSDate *)cached[@"when"] timeIntervalSinceNow] < 15.0) {
-        return [cached[@"ms"] intValue] >= 0 ? cached[@"ms"] : nil;
     }
     NSString *host = nil;
     NSString *port = nil;
@@ -95,6 +99,16 @@ static dispatch_queue_t sRttWriter;
     if (host.length == 0) {
         return nil;
     }
+    NSString *key = uuid.length ? uuid.lowercaseString : host.lowercaseString;
+    [sRttLock lock];
+    NSDictionary *cached = sRttCache[key];
+    if (!sHostPageActive || [sMeasuring containsObject:key] ||
+        NSProcessInfo.processInfo.systemUptime < [cached[@"next"] doubleValue]) {
+        [sRttLock unlock];
+        return [cached[@"address"] isEqual:address] ? cached[@"ms"] : nil;
+    }
+    [sMeasuring addObject:key];
+    [sRttLock unlock];
     HostAppRtt result;
     int rc = host_app_rtt_measure(host.UTF8String, port.length > 0 ? port.intValue : 47989, 5, 1500, &result);
     NSNumber *value = nil;
@@ -106,7 +120,12 @@ static dispatch_queue_t sRttWriter;
         Log(LOG_I, @"[latency] %@ probe total %d ms / app RTT unavailable (%d): no number is shown", address, probeTotalMs, rc);
     }
     [sRttLock lock];
-    sRttCache[address.lowercaseString] = @{@"ms": value ?: @(-1), @"when": [NSDate date]};
+    NSTimeInterval interval = value ? 15 : MIN(300, MAX(30, 2 * [cached[@"interval"] doubleValue]));
+    NSMutableDictionary *entry = [@{@"address": address, @"interval": @(interval),
+                                    @"next": @(NSProcessInfo.processInfo.systemUptime + interval)} mutableCopy];
+    entry[@"ms"] = value;
+    sRttCache[key] = entry;
+    [sMeasuring removeObject:key];
     [sRttLock unlock];
     return value;
 }

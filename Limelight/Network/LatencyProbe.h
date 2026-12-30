@@ -12,12 +12,13 @@ NS_ASSUME_NONNULL_BEGIN
 @interface LatencyProbe : NSObject
 
 + (NSNumber * _Nullable)icmpPingMsForAddress:(NSString *)address;
++ (void)setHostPageActive:(BOOL)active;
 
 /// The latency of an address in the sense a user means it: the application-layer round trip (HostPathRank.h,
 /// host_app_rtt_measure) on an open connection, in milliseconds; nil when it could not be measured. Never the time of a whole
-/// /serverinfo request, never a TCP connect time. Remembered for 15 s per address. `probeTotalMs` is the old figure (the whole
+/// /serverinfo request, never a TCP connect time. Limited per host. `probeTotalMs` is the old figure (the whole
 /// serverinfo request), given only so the log shows both: `[latency] <address> probe total X ms / app RTT Y ms`.
-+ (NSNumber * _Nullable)appRttMsForAddress:(NSString *)address probeTotalMs:(int)probeTotalMs;
++ (NSNumber * _Nullable)appRttMsForAddress:(NSString *)address hostUUID:(nullable NSString *)uuid probeTotalMs:(int)probeTotalMs;
 
 /// The round trip Moonlight measured during a real stream (the control stream's estimated RTT), per computer and address.
 /// Samples arrive about once a second; the median of the recent ones is kept and saved.

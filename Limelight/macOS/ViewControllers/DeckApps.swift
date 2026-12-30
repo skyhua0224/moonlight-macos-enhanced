@@ -46,7 +46,12 @@ final class DeckAppsModel: ObservableObject {
 
   let style: Style
   let actions: DeckAppsActions
-  @Published var host: DeckHost? { didSet { cachedLibrary = nil } }
+  @Published var host: DeckHost? {
+    didSet {
+      cachedLibrary = nil
+      launching = LaunchGateShared.isPending(host?.id ?? "")
+    }
+  }
   @Published var apps: [TemporaryApp] = [] { didSet { cachedLibrary = nil } }
   /// 应用 sorted: worked out once per change of the app list, not on every layout pass.
   var cachedLibrary: [TemporaryApp]?

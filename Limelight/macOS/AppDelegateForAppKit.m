@@ -19,6 +19,7 @@
 #import "AppsWorkspaceViewController.h"
 #import "TemporaryHost.h"
 #import "Logger.h"
+#import "LatencyProbe.h"
 #import "MLAudioBitstreamOutput.h"
 #import "Ds5HapticsAudioRenderer.h"
 #import "StreamingSessionManager.h"
@@ -89,6 +90,11 @@ static const void *MoonlightOriginalToolbarToolTipKey = &MoonlightOriginalToolba
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)aNotification {
+    for (NSNotificationName name in @[NSApplicationDidBecomeActiveNotification, NSApplicationDidResignActiveNotification,
+                                     NSWindowDidBecomeMainNotification, NSWindowDidResignMainNotification,
+                                     NSWindowDidChangeOcclusionStateNotification]) {
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(refreshLatencyActivity:) name:name object:nil];
+    }
     [self createMainWindow];
 
     [SparkleUpdateManager startIfConfigured];
@@ -205,7 +211,14 @@ static const void *MoonlightOriginalToolbarToolTipKey = &MoonlightOriginalToolba
     }
 }
 
+- (void)refreshLatencyActivity:(NSNotification *)notification {
+    NSWindow *window = self.hostsWindow;
+    [LatencyProbe setHostPageActive:NSApp.isActive && window.isMainWindow && window.isVisible &&
+                                    (window.occlusionState & NSWindowOcclusionStateVisible)];
+}
+
 - (void)applicationWillTerminate:(NSNotification *)aNotification {
+    [LatencyProbe setHostPageActive:NO];
     [[DatabaseSingleton shared] saveContext];
     // Lines are written by a background queue; make sure the last ones reach the files.
     LoggerFlush();

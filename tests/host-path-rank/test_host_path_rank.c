@@ -1,6 +1,8 @@
 #include "HostPathRank.h"
 
 #include <stdio.h>
+#include <stdatomic.h>
+#include <errno.h>
 #include <string.h>
 #include <pthread.h>
 #include <stdlib.h>
@@ -42,6 +44,8 @@ static int klass_of(const char *address, int rtt, int hint, int iface) {
 /* ---- application-layer RTT: a host whose network round trip is 5 ms. The probe asks /serverinfo (the one path Foundation Sunshine keeps a
    connection open for); any other path answers 404 and closes. ---- */
 static int srv_port = 0;
+static atomic_int accepted;
+static atomic_int stalled, resets;
 static int srv_keepalive = 1;
 static int srv_serverinfo_ms = 5;
 static int srv_big_body = 0;   /* answer /serverinfo with a body larger than the 4 KB read buffer */
@@ -55,6 +59,12 @@ static void *serve_conn(void *arg) {
         if (n <= 0) break;
         buf[n] = 0;
         if (strstr(buf, "GET /serverinfo") != NULL) {
+            int mode = atomic_load(&stalled);
+            if (mode) {
+                if (mode == 2) host_app_rtt_set_active(0);
+                if (recv(fd, buf, sizeof(buf), 0) < 0 && errno == ECONNRESET) atomic_fetch_add(&resets, 1);
+                break;
+            }
             sleep_ms(srv_serverinfo_ms);   /* the host builds the answer: display, GPU ... */
             if (srv_big_body) {
                 static char big[9000];
@@ -87,6 +97,7 @@ static void *accept_loop(void *arg) {
         int fd = accept(lfd, NULL, NULL);
         pthread_t t;
         if (fd < 0) break;
+        atomic_fetch_add(&accepted, 1);
         pthread_create(&t, NULL, serve_conn, (void *)(long)fd);
         pthread_detach(t);
     }
@@ -228,7 +239,6 @@ int main(void) {
     {
         HostAppRtt r;
         int rc;
-        long long t0;
         start_server();
         rc = host_app_rtt_measure("127.0.0.1", srv_port, 5, 1500, &r);
         expect(rc == 0, "app rtt: measured");
@@ -236,7 +246,10 @@ int main(void) {
         expect(host_app_rtt_display_ms(r.median_us) >= 4 && host_app_rtt_display_ms(r.median_us) <= 15, "app rtt: about 5 ms over an open connection");
         expect(r.reused >= 3, "app rtt: samples went over a connection that was already open");
         srv_keepalive = 0;   /* a host that closes after every answer: still the application round trip, not connect time */
+        int before = atomic_load(&accepted);
         rc = host_app_rtt_measure("127.0.0.1", srv_port, 5, 1500, &r);
+        printf("close-after-answer connections: %d\n", atomic_load(&accepted) - before);
+        expect(atomic_load(&accepted) == before + 1 && r.samples == 1 && !r.reused, "one connection without reuse");
         expect(rc == 0 && host_app_rtt_display_ms(r.median_us) >= 4 && host_app_rtt_display_ms(r.median_us) <= 15, "app rtt: close-after-answer host still reads about 5 ms");
         srv_keepalive = 1;
         /* Foundation Sunshine (2026.1111): /serverinfo is cheap and keeps the connection; any other path answers and closes without
@@ -252,7 +265,18 @@ int main(void) {
         expect(rc == 0 && r.reused >= 3, "app rtt: a /serverinfo body larger than the buffer does not end the connection");
         srv_big_body = 0;
         srv_silent_close = 0;
-        t0 = 0; (void)t0;
+        const char *loopback = inet_ntoa((struct in_addr){htonl(INADDR_LOOPBACK)});
+        for (int mode = 1; mode <= 2; mode++) {
+            atomic_store(&stalled, mode);
+            before = atomic_load(&accepted);
+            expect(host_app_rtt_measure(loopback, srv_port, 5, mode == 1 ? 200 : 1500, &r) < 0, "silent response fails");
+            for (int wait = 0; wait < 100 && atomic_load(&resets) < mode; wait++) sleep_ms(5);
+            expect(atomic_load(&resets) == mode, "timeout and cancellation reset the connection");
+            if (mode == 2) expect(host_app_rtt_measure(loopback, srv_port, 5, 100, &r) < 0, "inactive");
+            expect(atomic_load(&accepted) == before + 1, "no retry while inactive or stalled");
+        }
+        host_app_rtt_set_active(1);
+        atomic_store(&stalled, 0);
         expect(host_app_rtt_measure("127.0.0.1", 1, 5, 300, &r) < 0, "app rtt: a closed port is a failure, not a number");
         expect(host_app_rtt_display_ms(0) == 1 && host_app_rtt_display_ms(1499) == 1 && host_app_rtt_display_ms(1500) == 2, "app rtt: display rounds and is never below 1 ms");
     }

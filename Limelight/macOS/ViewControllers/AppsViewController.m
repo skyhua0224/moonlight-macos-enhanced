@@ -2491,7 +2491,7 @@ static const CGFloat runningAnimationDuration = 1.0;
             BOOL finished = dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeout * NSEC_PER_SEC))) == 0;
             NSInteger total = (NSInteger)([[NSDate date] timeIntervalSinceDate:start] * 1000.0);
             // reachable = serverinfo answered; the latency is the application round trip, not the time of that request
-            NSNumber *appRtt = (finished && answered) ? [LatencyProbe appRttMsForAddress:target probeTotalMs:(int)total] : nil;
+            NSNumber *appRtt = (finished && answered && ![MLNetworkQuiet isQuiet]) ? [LatencyProbe appRttMsForAddress:target hostUUID:probeHost.uuid probeTotalMs:(int)total] : nil;
             done(finished && answered ? (appRtt ?: @(-1)) : nil);
         });
     };

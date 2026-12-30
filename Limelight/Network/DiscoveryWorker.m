@@ -82,10 +82,16 @@ static dispatch_once_t gUnpairedObservationOnceToken;
             continue;
         }
         NSInteger wake = [[MLHostPathSignals shared] generation];
-        [self discoverHost];
+        // This operation can run for the lifetime of the app. Drain discovery
+        // temporaries before starting an event wait or backing off.
+        @autoreleasepool {
+            [self discoverHost];
+        }
         if (!self.cancelled) {
-            if ([self fsEventsEnabled] && [self longPollEvents]) {
-                continue;
+            @autoreleasepool {
+                if ([self fsEventsEnabled] && [self longPollEvents]) {
+                    continue;
+                }
             }
             NSTimeInterval wait = [self backoffInterval];
             for (NSTimeInterval waited = 0; waited < wait && !self.cancelled; waited += 0.1) {
@@ -482,8 +488,8 @@ static dispatch_once_t gUnpairedObservationOnceToken;
             }
             // the latency: the application round trip, measured after the answer, outside every lock
             NSNumber *appRtt = nil;
-            if (success && !strongSelf.cancelled) {
-                appRtt = [LatencyProbe appRttMsForAddress:address probeTotalMs:(int)rtt];
+            if (success && !strongSelf.cancelled && ![MLNetworkQuiet isQuiet]) {
+                appRtt = [LatencyProbe appRttMsForAddress:address hostUUID:notifyUUID probeTotalMs:(int)rtt];
             }
             [lock lock];
             if (success) {
