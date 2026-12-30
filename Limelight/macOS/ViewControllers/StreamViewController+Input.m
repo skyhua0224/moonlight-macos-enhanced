@@ -71,7 +71,14 @@ static const NSUInteger MLMaxImeCommitLength = 4096;
     BOOL tab = event.keyCode == kVK_Tab && (flags & ~NSEventModifierFlagShift) == NSEventModifierFlagOption;
     BOOL copy = event.keyCode == kVK_ANSI_C && flags == NSEventModifierFlagControl;
     NSNumber *key = @(event.keyCode);
-    if (!command && !tab && !copy && ![self.heldKeyEquivalentCodes containsObject:key]) return NO;
+    if (![self.heldKeyEquivalentCodes containsObject:key]) {
+        if (!command && !tab && !copy) return NO;
+        // Translation rules and the stream's own shortcuts (Command+W opens the disconnect options) stay local.
+        if ([self keyboardTranslationRuleMatchingEvent:event]) return NO;
+        for (NSString *action in [StreamShortcutProfile actionOrder]) {
+            if ([self event:event matchesShortcut:[self streamShortcutForAction:action]]) return NO;
+        }
+    }
     [self.hidSupport keyDown:event];
     if (!self.heldKeyEquivalentCodes) self.heldKeyEquivalentCodes = [NSMutableSet set];
     [self.heldKeyEquivalentCodes addObject:key];

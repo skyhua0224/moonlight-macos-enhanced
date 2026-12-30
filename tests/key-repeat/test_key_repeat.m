@@ -88,6 +88,16 @@ static NSInteger compatibilityMode;
 @end
 
 static BOOL capture;
+static NSString *boundAction;
+static StreamShortcut *boundShortcut;
+static int closeRequests;
+@interface StreamShortcutProfile : NSObject
+@end
+@implementation StreamShortcutProfile
++ (NSArray<NSString *> *)actionOrder {
+  return @[ MLShortcutActionShowDisconnectOptions ];
+}
+@end
 @interface TestCapture : NSObject
 @property BOOL installed;
 @end
@@ -117,15 +127,17 @@ static BOOL capture;
   return NO;
 }
 - (StreamShortcut *)streamShortcutForAction:(NSString *)action {
-  return nil;
+  return [action isEqualToString:boundAction] ? boundShortcut : nil;
 }
 - (BOOL)event:(NSEvent *)event matchesShortcut:(StreamShortcut *)shortcut {
-  return NO;
+  return shortcut && event.keyCode == shortcut.keyCode &&
+         MLRelevantShortcutModifiers(event.modifierFlags) == shortcut.modifierFlags;
 }
 - (BOOL)isWindowFullscreen {
   return NO;
 }
 - (void)performClose:(id)sender {
+  ++closeRequests;
 }
 - (void)requestStreamCloseWithSource:(NSString *)source {
 }
@@ -294,6 +306,30 @@ int main(void) {
           handled && controller.hidSupport.translatedShortcut == rule.outputShortcut &&
               controller.hidSupport.sequence.length == 0,
           @"F1 -> Control+A");
+
+    // With system shortcut capture on, local bindings still win over forwarding.
+    capture = YES;
+    translationRules = nil;
+    boundAction = MLShortcutActionShowDisconnectOptions;
+    boundShortcut = [StreamShortcut new];
+    boundShortcut.keyCode = kVK_ANSI_W;
+    boundShortcut.modifierFlags = NSEventModifierFlagCommand;
+    controller = stream();
+    handled = [controller onKeyboardEquivalent:keyEvent((TestKey){"W", kVK_ANSI_W, 'w'}, NSEventTypeKeyDown,
+                                                        NSEventModifierFlagCommand, NO)];
+    check("Captured Command+W bound to disconnect options stays local",
+          handled && closeRequests == 1 && controller.hidSupport.sequence.length == 0, controller.hidSupport.sequence);
+    boundAction = nil;
+    rule.trigger.keyCode = kVK_ANSI_C;
+    rule.trigger.modifierFlags = NSEventModifierFlagControl;
+    translationRules = @[ rule ];
+    controller = stream();
+    handled = [controller onKeyboardEquivalent:keyEvent((TestKey){"C", kVK_ANSI_C, 'c'}, NSEventTypeKeyDown,
+                                                        NSEventModifierFlagControl, NO)];
+    check("Captured Control+C with a translation rule is translated",
+          handled && controller.hidSupport.translatedShortcut == rule.outputShortcut &&
+              controller.hidSupport.sequence.length == 0,
+          controller.hidSupport.sequence);
   }
   return failures != 0;
 }
