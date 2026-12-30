@@ -272,10 +272,11 @@ int main(void) { @autoreleasepool {
     }
     {
         HIDSupport *hid = [HIDSupport new];
-        [hid setFreeMousePointerActive:YES];
         [hid updateFreeMouseVideoSize:CGSizeMake(1920, 1080) stretch:NO];
         NSSize size = NSMakeSize(1600, 1000);
         [hid sendAbsoluteMousePositionForViewPoint:NSMakePoint(0, 950) referenceSize:size clampToBounds:YES];
+        // Re-entry sync precedes capture.
+        [hid setFreeMousePointerActive:YES];
         [hid sendMouseButton:1 pressed:YES syncedToViewPoint:NSMakePoint(1600, 50) referenceSize:size clampToBounds:YES];
         NSString *order = drainSent(hid);
         expect("letterbox corners", [order isEqualToString:@"0,0/12800,7200 | 12799,7199/12800,7200 | PRESS   1"], order);

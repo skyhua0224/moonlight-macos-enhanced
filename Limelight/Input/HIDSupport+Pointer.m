@@ -798,24 +798,16 @@ static CVReturn displayLinkOutputCallback(CVDisplayLinkRef displayLink,
                                    hostY:(short *)hostY
                           referenceWidth:(short *)referenceWidth
                          referenceHeight:(short *)referenceHeight {
-    if (self.freeMouseSamplingActive) {
-        CGRect picture = MLTouchVideoRect(referenceSize, self.freeMouseVideoSize, NO);
-        viewPoint.x -= picture.origin.x;
-        viewPoint.y -= picture.origin.y;
-        // Clamp after scaling so the last point spans the full reference range.
-        short y, height;
-        HIDAbsoluteMousePositionForViewPoint(viewPoint, picture.size, NO, hostX, &y, referenceWidth, &height);
-        if (hostY) *hostY = MIN(y, height - 1);
-        if (referenceHeight) *referenceHeight = height;
-        return YES;
-    }
-    return HIDAbsoluteMousePositionForViewPoint(viewPoint,
-                                                referenceSize,
-                                                clampToBounds,
-                                                hostX,
-                                                hostY,
-                                                referenceWidth,
-                                                referenceHeight);
+    // Re-entry can sync before capture resumes. Touch events use their own payload path.
+    CGRect picture = MLTouchVideoRect(referenceSize, self.freeMouseVideoSize, NO);
+    viewPoint.x -= picture.origin.x;
+    viewPoint.y -= picture.origin.y;
+    // Clamp after scaling so the last point spans the full reference range.
+    short y, height;
+    HIDAbsoluteMousePositionForViewPoint(viewPoint, picture.size, NO, hostX, &y, referenceWidth, &height);
+    if (hostY) *hostY = MIN(y, height - 1);
+    if (referenceHeight) *referenceHeight = height;
+    return YES;
 }
 
 
