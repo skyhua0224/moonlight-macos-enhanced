@@ -556,7 +556,6 @@ public final class DeckActivity: NSObject {
   @objc public static func isFoundationServerInfo(fsCapability: String?, vddCapability: String?) -> Bool {
     DeckHostSoftware.isFoundation(fsCapability: fsCapability, vddCapability: vddCapability)
   }
-  /// The software the host reported in its last /serverinfo ("" if it never did).
   @objc public static func reportsWindows(hostUUID: String) -> Bool { DeckFactsStore.string(hostUUID, "platform") == "windows" }
   @objc public static func sunshineVersion(hostUUID: String) -> String { DeckFactsStore.string(hostUUID, "sunshineVersion") }
   /// Called whenever discovery finds the host online.

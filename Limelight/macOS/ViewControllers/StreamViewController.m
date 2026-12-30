@@ -1884,8 +1884,7 @@ highFreqMotor:(unsigned short)highFreqMotor {
                                                         generation:streamGeneration
                                                            ownerID:self.awdlSessionOwnerID];
 
-    // ControllerSupport always runs. When nothing needed it at stream start it takes DualSense pads only, so a pad
-    // that connects during the stream is picked up without leaving the stream.
+    // Keep listening for DualSense pads even when none were connected at stream start.
     streamConfig.controllerSupportDualSenseOnly = !self.useSystemControllerDriver;
     if (@available(iOS 13, tvOS 13, macOS 10.15, *)) {
         self.controllerSupport = [[ControllerSupport alloc] initWithConfig:streamConfig presenceDelegate:self];

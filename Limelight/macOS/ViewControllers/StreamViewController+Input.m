@@ -12,6 +12,31 @@ static const NSUInteger MLMaxImeCommitLength = 4096;
 
 @implementation StreamViewController (InputExtensions)
 
+- (BOOL)shouldDeferCommandModifierForShortcutHandlingWithEvent:(NSEvent *)event {
+    if (event == nil || self.app.host.uuid.length == 0) {
+        return NO;
+    }
+
+    if (self.commandModifierHeldForPointer) return NO;
+
+    BOOL isCommandKeyEvent = (event.keyCode == kVK_Command || event.keyCode == kVK_RightCommand);
+    NSEventModifierFlags relevantModifiers = MLRelevantShortcutModifiers(event.modifierFlags);
+    if (!isCommandKeyEvent || relevantModifiers != NSEventModifierFlagCommand) {
+        return NO;
+    }
+
+    // In Windows key order mode Command is the held LeftAlt key. It must reach
+    // HIDSupport immediately so a host shortcut can use it for the whole hold.
+    if ([SettingsClass keyboardCompatibilityModeFor:self.app.host.uuid] ==
+        KeyboardCompatibilityModeSwapOptionAndCommand) {
+        return NO;
+    }
+
+    // A bare Command key opens Start on release even in free-mouse mode,
+    // where pointer capture can be disabled while the stream window is key.
+    return YES;
+}
+
 - (void)forwardDeferredCommandModifierForPointerEvent:(NSEvent *)event reason:(NSString *)reason {
     if (!self.deferredCommandModifierPendingForShortcutTranslation) {
         return;
