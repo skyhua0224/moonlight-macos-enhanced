@@ -51,12 +51,7 @@ void host_path_probe_order(const HostPathSample *samples, const HostPathScore *s
                            int count, int *order);
 double host_path_smooth_rtt(double previous, int sample_ms);
 
-/* Application-layer round trip time of a host, in the sense the user means by "latency": a few tiny HTTP requests (a path
-   the host answers with a 404) sent on one connection that is already open, the time from writing the request to the first
-   byte of the answer, median of the samples. It deliberately does NOT include the TCP handshake (a TUN proxy such as
-   Hysteria2 or Clash completes it locally, near 0 ms), the TLS handshake, or the time a host needs to build /serverinfo
-   (Foundation Sunshine asks the display and the GPU). The first request on a connection is a warm-up and not counted: a
-   tunnel opens its outbound leg on the first data. */
+/* Time from sending /serverinfo to the first response byte, excluding the TCP handshake. */
 typedef struct HostAppRtt {
     int median_us;      /* median of the counted samples, microseconds */
     int min_us;
@@ -66,10 +61,11 @@ typedef struct HostAppRtt {
     int connect_us;     /* the handshake, for the log only: never part of the result */
 } HostAppRtt;
 
-/* 0 and *out filled when at least 3 samples were counted, negative otherwise (-1 unreachable, -2 too few answers). */
+/* One connection. Use the first response only if reuse fails. Negative on failure (-1 unreachable, -2 no full answer). */
 int host_app_rtt_measure(const char *host, int port, int wanted_samples, int op_timeout_ms, HostAppRtt *out);
 /* microseconds -> the millisecond figure shown: rounded, never below 1 */
 int host_app_rtt_display_ms(int us);
+void host_app_rtt_set_active(int active);
 
 /* ---- health of the path a stream used ----
    A stream that dies in its first minute, or loses most of its frames, says something about the PATH it ran over (a TUN proxy

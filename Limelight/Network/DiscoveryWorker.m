@@ -488,8 +488,8 @@ static dispatch_once_t gUnpairedObservationOnceToken;
             }
             // the latency: the application round trip, measured after the answer, outside every lock
             NSNumber *appRtt = nil;
-            if (success && !strongSelf.cancelled) {
-                appRtt = [LatencyProbe appRttMsForAddress:address probeTotalMs:(int)rtt];
+            if (success && !strongSelf.cancelled && ![MLNetworkQuiet isQuiet]) {
+                appRtt = [LatencyProbe appRttMsForAddress:address hostUUID:notifyUUID probeTotalMs:(int)rtt];
             }
             [lock lock];
             if (success) {
