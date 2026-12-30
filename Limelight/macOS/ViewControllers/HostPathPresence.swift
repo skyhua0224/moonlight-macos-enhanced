@@ -68,9 +68,14 @@ public final class HostPathSignals: NSObject {
     // The 线路 list is classified by DeckAddressModel (one list for 地址 and 线路, the platform's path vocabulary);
     // this layer only supplies the probe facts (probeFact), so it registers no section of its own any more.
     // The Bonjour browser runs only while 自动发现新主机 is on (queue-confined, see reconcileBrowser).
-    queue.async { [weak self] in self?.reconcileBrowser() }
+    let refresh: () -> Void = { [weak self] in
+      self?.queue.async { [weak self] in self?.reconcileBrowser() }
+    }
+    NetworkQuiet.onQuiet("presence", cancel: refresh)
+    NetworkQuiet.onIdle("presence", resume: refresh)
+    refresh()
     NotificationCenter.default.addObserver(forName: DiscoveryPreference.changedNotification, object: nil, queue: nil) { [weak self] _ in
-      self?.queue.async { self?.reconcileBrowser() }
+      self?.queue.async { [weak self] in self?.reconcileBrowser() }
     }
     let monitor = NWPathMonitor()
     monitor.pathUpdateHandler = { [weak self] _ in
@@ -117,7 +122,7 @@ public final class HostPathSignals: NSObject {
   /// Starts or cancels the Bonjour browser to match the switch. Runs on `queue` only. With the switch off the app sends no
   /// mDNS query for presence; the path monitor and the probes keep working, they are unicast.
   private func reconcileBrowser() {
-    let enabled = DiscoveryPreference.isEnabled()
+    let enabled = DiscoveryPreference.isEnabled() && !NetworkQuiet.isQuiet
     if !enabled {
       browser?.cancel()
       browser = nil
