@@ -80,13 +80,20 @@ static NSInteger compatibilityMode;
   }
 }
 - (void)releaseAllModifierKeys {
+  if (self.sequence.length) [self.sequence appendString:@"!"];
 }
 - (void)sendSyntheticRemoteShortcut:(StreamShortcut *)shortcut {
   self.translatedShortcut = shortcut;
 }
 @end
 
+static BOOL capture;
+@interface TestCapture : NSObject
+@property BOOL installed;
+@end
+@implementation TestCapture @end
 @interface StreamViewController : NSObject
+@property(strong) TestCapture *systemShortcutCapture;
 @property(strong) RecordingHID *hidSupport;
 @property(strong) TestHost *app;
 @property(strong) TestView *view;
@@ -165,6 +172,8 @@ static NSEvent *keyEvent(TestKey key, NSEventType type, NSEventModifierFlags fla
 
 static StreamViewController *stream(void) {
   StreamViewController *controller = [StreamViewController new];
+  controller.systemShortcutCapture = [TestCapture new];
+  controller.systemShortcutCapture.installed = capture;
   controller.hidSupport = [RecordingHID new];
   controller.hidSupport.shouldSendInputEvents = YES;
   controller.hidSupport.sequence = [NSMutableString string];
@@ -242,7 +251,19 @@ int main(void) {
     }
     checkHold((TestKey){"Plain A", kVK_ANSI_A, 'a'}, 0, NO, NO);
     checkHold((TestKey){"Control+W", kVK_ANSI_W, 'w'}, NSEventModifierFlagControl, YES, NO);
+    capture = YES;
+    checkHold((TestKey){"Captured Control+C", kVK_ANSI_C, 'c'}, NSEventModifierFlagControl, YES, YES);
+    checkHold((TestKey){"Captured Option+Tab", kVK_Tab, 9}, NSEventModifierFlagOption, YES, YES);
     compatibilityMode = KeyboardCompatibilityModeSwapOptionAndCommand;
+    checkHold((TestKey){"Captured Command+1", kVK_ANSI_1, '1'}, NSEventModifierFlagCommand, YES, YES);
+    checkHold((TestKey){"Captured Command+W", kVK_ANSI_W, 'w'}, NSEventModifierFlagCommand, YES, YES);
+    StreamViewController *game = stream();
+    TestKey w = {"held W", kVK_ANSI_W, 'w'};
+    [game keyDown:keyEvent(w, NSEventTypeKeyDown, 0, NO)];
+    [game onKeyboardEquivalent:keyEvent(w, NSEventTypeKeyDown, NSEventModifierFlagCommand, YES)];
+    [game keyUp:keyEvent(w, NSEventTypeKeyUp, 0, NO)];
+    check("W survives Command", [game.hidSupport.sequence isEqualToString:@"dru"], game.hidSupport.sequence);
+    capture = NO;
     checkHold((TestKey){"Windows-order Command+Tab", kVK_Tab, '\t'}, NSEventModifierFlagCommand, YES, YES);
     compatibilityMode = 0;
 

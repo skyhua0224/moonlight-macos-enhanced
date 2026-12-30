@@ -22,6 +22,7 @@ def extract_body(source, signature):
 
 
 controller = (VIEWS / "StreamViewController+MouseCapture.m").read_text()
+controller += (VIEWS / "StreamViewController+Input.m").read_text()
 internal = (VIEWS / "StreamViewController_Internal.h").read_text()
 key_up_monitor = "[NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyUp handler:"
 monitor = controller.split(key_up_monitor, 1)[1]
@@ -33,6 +34,7 @@ methods = "\n".join(
         "- (void)keyUp:(NSEvent *)event",
         "- (KeyboardTranslationRule *)keyboardTranslationRuleMatchingEvent:",
         "- (BOOL)handleKeyboardTranslationRuleForEvent:",
+        "- (BOOL)forwardCapturedKeyDown:",
         "- (BOOL)onKeyboardEquivalent:",
     )
 )

@@ -2065,8 +2065,7 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
 
         [strongSelf resolveDeferredCommandModifierWithoutRemoteTapWithReason:@"keyboard-chord" event:event];
 
-        // The overlay shortcuts (default ⌃⌥S and ⌃⌥⇧S) are answered here, before the key goes down the responder
-        // chain, so they do not depend on who is first responder at that moment.
+        if ([strongSelf forwardCapturedKeyDown:event]) return nil;
         if ([strongSelf handleOverlayShortcutForEvent:event route:@"local-monitor"]) {
             return nil;
         }
@@ -2976,6 +2975,7 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
 
     [self resolveDeferredCommandModifierWithoutRemoteTapWithReason:@"keyboard-equivalent" event:event];
 
+    if ([self forwardCapturedKeyDown:event]) return YES;
     if ([self handleKeyboardTranslationRuleForEvent:event]) {
         return YES;
     }

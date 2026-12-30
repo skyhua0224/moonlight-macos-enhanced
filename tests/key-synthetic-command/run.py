@@ -173,6 +173,18 @@ int main(void) { @autoreleasepool {
     packets = [NSMutableArray array];
     const NSEventModifierFlags cmd = NSEventModifierFlagCommand;
 
+    for (int alt = 0; alt <= 1; alt++) {
+        FakeHID *h = [FakeHID new];
+        unsigned short mod = alt ? kVK_Option : kVK_Control, key = alt ? kVK_Tab : kVK_ANSI_C;
+        NSEventModifierFlags flags = alt ? NSEventModifierFlagOption : NSEventModifierFlagControl;
+        [h flagsChanged:flagsEvent(mod, flags)];
+        [h keyDown:keyEvent(NSEventTypeKeyDown, key, flags)];
+        [h flagsChanged:flagsEvent(mod, 0)];
+        [h keyUp:keyEvent(NSEventTypeKeyUp, key, flags)];
+        expect(alt ? "late Tab up cannot restore Alt" : "late C up cannot restore Control",
+               alt ? @[@"DOWN A4 mod=04", @"DOWN 09 mod=04", @"UP   A4 mod=00", @"UP   09 mod=00"]
+                   : @[@"DOWN A2 mod=02", @"DOWN 43 mod=02", @"UP   A2 mod=00", @"UP   43 mod=00"]);
+    }
     {   // synthetic: a flag with no edge, both events carry it.
         FakeHID *h = [FakeHID new];
         [h keyDown:keyEvent(NSEventTypeKeyDown, kVK_ANSI_C, cmd)];

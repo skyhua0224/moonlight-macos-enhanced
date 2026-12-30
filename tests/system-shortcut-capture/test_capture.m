@@ -47,6 +47,14 @@ static void expect(const char *name, BOOL got, BOOL want) {
 int main(void) { @autoreleasepool {
     const CGEventFlags opt = kCGEventFlagMaskAlternate, shift = kCGEventFlagMaskShift, cmd = kCGEventFlagMaskCommand,
                        ctrl = kCGEventFlagMaskControl, caps = kCGEventFlagMaskAlphaShift;
+    MLShortcutTapState state = {0};
+    CGEventRef chord = keyEvent(kVK_ANSI_C, ctrl);
+    expect("capture Control+C down", MLShouldCaptureKeyEvent(chord, &state), YES);
+    CGEventSetType(chord, kCGEventKeyUp);
+    CGEventSetFlags(chord, 0);
+    expect("capture C up after Control up", MLShouldCaptureKeyEvent(chord, &state), YES);
+    CFRelease(chord);
+    expect("Option+Tab is taken", captured(kVK_Tab, opt, NULL, 0), YES);
     expect("Option+Space is taken", captured(kVK_Space, opt, NULL, 0), YES);
     expect("Option+Space with Caps Lock on is taken", captured(kVK_Space, opt | caps, NULL, 0), YES);
     expect("plain Space is left alone", captured(kVK_Space, 0, NULL, 0), NO);

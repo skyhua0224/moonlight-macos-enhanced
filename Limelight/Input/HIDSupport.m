@@ -230,11 +230,9 @@ static HIDKeyboardPhysicalModifierMask HIDEffectivePhysicalModifierMaskForEvent(
         return physicalMask;
     }
 
-    // A flagsChanged event describes one physical modifier transition. The
-    // per-key state above is authoritative for that transition. Aggregate
-    // device-independent flags are also needed when a deferred Command edge
-    // is followed by another modifier edge.
+    // A queued release can still carry flags from before the physical modifier went up.
     NSEventModifierFlags modifierFlags = event.modifierFlags;
+    if (event.type == NSEventTypeKeyUp) modifierFlags &= ~(NSEventModifierFlagControl | NSEventModifierFlagOption);
 
     if ((modifierFlags & NSEventModifierFlagShift) != 0 &&
         (physicalMask & (HIDKeyboardPhysicalModifierMaskLeftShift | HIDKeyboardPhysicalModifierMaskRightShift)) == 0) {

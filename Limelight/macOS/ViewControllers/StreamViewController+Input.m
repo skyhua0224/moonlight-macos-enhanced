@@ -12,6 +12,20 @@ static const NSUInteger MLMaxImeCommitLength = 4096;
 
 @implementation StreamViewController (InputExtensions)
 
+- (BOOL)forwardCapturedKeyDown:(NSEvent *)event {
+    if (!self.systemShortcutCapture.installed || !self.hidSupport.shouldSendInputEvents) return NO;
+    NSEventModifierFlags flags = MLRelevantShortcutModifiers(event.modifierFlags);
+    BOOL command = flags == NSEventModifierFlagCommand && (event.keyCode == kVK_ANSI_1 || event.keyCode == kVK_ANSI_W);
+    BOOL tab = event.keyCode == kVK_Tab && (flags & ~NSEventModifierFlagShift) == NSEventModifierFlagOption;
+    BOOL copy = event.keyCode == kVK_ANSI_C && flags == NSEventModifierFlagControl;
+    NSNumber *key = @(event.keyCode);
+    if (!command && !tab && !copy && ![self.heldKeyEquivalentCodes containsObject:key]) return NO;
+    [self.hidSupport keyDown:event];
+    if (!self.heldKeyEquivalentCodes) self.heldKeyEquivalentCodes = [NSMutableSet set];
+    [self.heldKeyEquivalentCodes addObject:key];
+    return YES;
+}
+
 - (void)resetKeyboardRouting {
     self.deferredCommandModifierPendingForShortcutTranslation = NO;
     self.deferredCommandModifierForwardedAsHeld = NO;

@@ -18,6 +18,7 @@ typedef struct {
     // The user's custom pass-through keys. Set and read on the main run loop, where the tap runs.
     MLPassThroughKey custom[ML_PASS_THROUGH_KEY_CAPACITY];
     size_t customCount;
+    BOOL capturedDown[128];
 } MLShortcutTapState;
 
 _Static_assert(MLKeyFlagShift == kCGEventFlagMaskShift && MLKeyFlagControl == kCGEventFlagMaskControl &&
@@ -37,12 +38,23 @@ static BOOL MLIsFunctionKeyCode(int64_t keyCode) {
     }
 }
 
-// What the tap takes is decided in MLSystemShortcutRules.h: Command or Control chords, function keys, Option+Space and the
+// What the tap takes is decided in MLSystemShortcutRules.h: Command or Control chords, function keys, Option+Space/Tab and the
 // user's pass-through keys. Force Quit and Lock Screen stay with macOS.
-static BOOL MLShouldCaptureKeyEvent(CGEventRef event, const MLShortcutTapState *state) {
+static BOOL MLShouldCaptureKeyEvent(CGEventRef event, MLShortcutTapState *state) {
     int64_t keyCode = CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
-    return MLShouldCaptureSystemShortcut((uint64_t)CGEventGetFlags(event), keyCode, MLIsFunctionKeyCode(keyCode),
-                                         state->custom, state->customCount);
+    BOOL capture = MLShouldCaptureSystemShortcut(CGEventGetFlags(event), keyCode, MLIsFunctionKeyCode(keyCode),
+                                                 state->custom, state->customCount);
+    if (keyCode < 0 || keyCode >= 128) return capture;
+    // Keep the up on the same delivery path when the modifier is released first.
+    if (CGEventGetType(event) == kCGEventKeyUp) {
+        capture = state->capturedDown[keyCode];
+        state->capturedDown[keyCode] = NO;
+    } else if (CGEventGetIntegerValueField(event, kCGKeyboardEventAutorepeat)) {
+        capture = state->capturedDown[keyCode];
+    } else {
+        state->capturedDown[keyCode] = capture;
+    }
+    return capture;
 }
 
 static CGEventRef MLSystemShortcutTapCallback(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *userInfo) {

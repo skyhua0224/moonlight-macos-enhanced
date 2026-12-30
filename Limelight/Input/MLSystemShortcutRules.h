@@ -27,6 +27,7 @@ enum {
 
 // ANSI virtual key codes (Carbon HIToolbox Events.h).
 enum {
+  MLKeyCodeTab = 0x30,
   MLKeyCodeSpace = 0x31,
   MLKeyCodeEscape = 0x35,
   MLKeyCodeQ = 0x0C,
@@ -55,7 +56,7 @@ static inline bool MLShouldCaptureSystemShortcut(uint64_t flags, int64_t keyCode
   if (command || control || isFunctionKey) {
     return true;
   }
-  if (option && !shift && keyCode == MLKeyCodeSpace) {
+  if (option && ((!shift && keyCode == MLKeyCodeSpace) || keyCode == MLKeyCodeTab)) {
     return true;
   }
   for (size_t i = 0; i < customCount && custom != NULL; i++) {
