@@ -2,13 +2,7 @@
 //  CoreHIDSilence.h
 //  Moonlight for macOS
 //
-//  Decides when the CoreHID mouse is silent: AppKit reports pointer motion while CoreHID, which the hybrid free
-//  mouse relies on for its raw motion, has not delivered any. Plain C so tests/corehid-silence can run it without
-//  AppKit.
-//
-//  The hybrid free mouse moves a virtual cursor with the raw CoreHID motion and corrects it against the system
-//  pointer. With no CoreHID motion the virtual cursor stands still, every AppKit event is "far" from it, and the
-//  app sent a relative move plus an absolute correction for each one; the host pulled the cursor back and forth.
+//  AppKit motion also detects missing CoreHID deliveries.
 //  CoreHID delivers nothing, without any error, when Input Monitoring is not allowed for this build (the shipped
 //  builds are ad-hoc signed, so the permission belongs to one build), when no device it carries is in use (a
 //  built-in trackpad is not carried), or when no device matched.
@@ -54,8 +48,7 @@ static inline void MLCoreHIDSilenceNoteDelivery(MLCoreHIDSilence *state) {
     state->burstMoves = 0;
 }
 
-// One AppKit pointer move that CoreHID did not carry (the caller has already left out the moves that follow a recent
-// CoreHID delivery). Returns true exactly once, for the move that turns the verdict to silent.
+// Returns true once when sustained AppKit movement establishes silence.
 static inline bool MLCoreHIDSilenceNoteAppKitMove(MLCoreHIDSilence *state, uint64_t nowMs) {
     if (state->delivered || state->silent) {
         return false;
@@ -75,29 +68,6 @@ static inline bool MLCoreHIDSilenceNoteAppKitMove(MLCoreHIDSilence *state, uint6
         return true;
     }
     return false;
-}
-
-typedef struct {
-    // Send this event's pointer position to the host, as the only thing sent for it: no relative move, and the
-    // virtual cursor is not corrected for it (that would be a second absolute send).
-    bool sendAbsolute;
-    // This event turned the verdict to silent: CoreHID is no longer used for the free mouse.
-    bool markSilent;
-} MLCoreHIDAppKitMoveAction;
-
-// What to do with one AppKit pointer move while the hybrid free mouse is active. `coreHIDRecent`: CoreHID has
-// delivered motion within the last quarter second, so this move is a second copy of motion CoreHID already carries.
-// Otherwise AppKit is the only source for it, and the one thing to send is its position.
-static inline MLCoreHIDAppKitMoveAction MLCoreHIDDecideAppKitMove(MLCoreHIDSilence *state,
-                                                                  bool coreHIDRecent,
-                                                                  uint64_t nowMs) {
-    MLCoreHIDAppKitMoveAction action = {false, false};
-    if (coreHIDRecent) {
-        return action;
-    }
-    action.sendAbsolute = true;
-    action.markSilent = MLCoreHIDSilenceNoteAppKitMove(state, nowMs);
-    return action;
 }
 
 #endif /* CoreHIDSilence_h */

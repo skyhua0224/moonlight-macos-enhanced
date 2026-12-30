@@ -1312,8 +1312,7 @@ highFreqMotor:(unsigned short)highFreqMotor {
     self.globalInactivePointerInsideStreamView = NO;
 
     if (self.hidSupport != nil) {
-        [self.hidSupport setFreeMouseVirtualCursorActive:NO];
-        [self.hidSupport resetFreeMouseVirtualCursorState];
+        [self.hidSupport setFreeMousePointerActive:NO];
         self.hidSupport.freeMouseAbsoluteSyncHandler = nil;
         [self.hidSupport invalidateFreeMouseLivePointerMap];
     }
@@ -1922,7 +1921,8 @@ highFreqMotor:(unsigned short)highFreqMotor {
             return;
         }
         strongSelf.pendingHybridRemoteCursorSync = NO;
-        [strongSelf reconcileHybridFreeMouseAnchorToCurrentPointer];
+        [strongSelf refreshFreeMouseMap];
+        [strongSelf.hidSupport sampleFreeMouseMotion];
     };
     [self resetInputDiagnosticsState];
     [self refreshInputDiagnosticsPreference];

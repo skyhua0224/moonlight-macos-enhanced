@@ -409,8 +409,7 @@ static short HIDVirtualKeyForTypedCharacter(UniChar character) {
     // releaseAllModifierKeys.
     NSMutableDictionary<NSNumber *, NSNumber *> *_pressedKeyPairs;
     NSLock *_pressedKeyPairsLock;
-    // The CoreHID free-mouse virtual cursor; guarded by freeMouseVirtualCursorLock.
-    MLFreeMouseVirtualCursor _freeMouseVirtualCursor;
+    MLPointerSampling _freeMouseSampling;
     MLCoreHIDSilence _coreHIDSilence;
     MLLivePointerMap _freeMouseLivePointerMap;
     // Typed-character cache. Main thread only (Text Input Services is not
@@ -496,10 +495,6 @@ static short HIDVirtualKeyForTypedCharacter(UniChar character) {
         self.inputDiagnosticsRawRelativeDeltaY = 0;
         self.inputDiagnosticsSentRelativeDeltaX = 0;
         self.inputDiagnosticsSentRelativeDeltaY = 0;
-        self.inputDiagnosticsFreeMouseLiveReconciles = 0;
-        self.inputDiagnosticsFreeMouseLiveCorrections = 0;
-        self.inputDiagnosticsFreeMouseLiveMaxDrift = 0;
-        self.inputDiagnosticsFreeMouseLiveMapMaxError = 0;
     }
 }
 
@@ -519,10 +514,6 @@ static short HIDVirtualKeyForTypedCharacter(UniChar character) {
         snapshot.rawRelativeDeltaY = self.inputDiagnosticsRawRelativeDeltaY;
         snapshot.sentRelativeDeltaX = self.inputDiagnosticsSentRelativeDeltaX;
         snapshot.sentRelativeDeltaY = self.inputDiagnosticsSentRelativeDeltaY;
-        snapshot.freeMouseLiveReconciles = self.inputDiagnosticsFreeMouseLiveReconciles;
-        snapshot.freeMouseLiveCorrections = self.inputDiagnosticsFreeMouseLiveCorrections;
-        snapshot.freeMouseLiveMaxDrift = self.inputDiagnosticsFreeMouseLiveMaxDrift;
-        snapshot.freeMouseLiveMapMaxError = self.inputDiagnosticsFreeMouseLiveMapMaxError;
 
         self.inputDiagnosticsMouseMoveEvents = 0;
         self.inputDiagnosticsNonZeroRelativeEvents = 0;
@@ -536,10 +527,6 @@ static short HIDVirtualKeyForTypedCharacter(UniChar character) {
         self.inputDiagnosticsRawRelativeDeltaY = 0;
         self.inputDiagnosticsSentRelativeDeltaX = 0;
         self.inputDiagnosticsSentRelativeDeltaY = 0;
-        self.inputDiagnosticsFreeMouseLiveReconciles = 0;
-        self.inputDiagnosticsFreeMouseLiveCorrections = 0;
-        self.inputDiagnosticsFreeMouseLiveMaxDrift = 0;
-        self.inputDiagnosticsFreeMouseLiveMapMaxError = 0;
     }
 
     return snapshot;
@@ -833,8 +820,7 @@ static short HIDVirtualKeyForTypedCharacter(UniChar character) {
         _typedVirtualKeyCache = [NSMutableDictionary dictionary];
         _loggedKeyMappingMode = -1;
         [self setUpPrecisionTouchpad];
-        self.freeMouseVirtualCursorLock = [[NSObject alloc] init];
-        MLFreeMouseVirtualCursorReset(&_freeMouseVirtualCursor);
+        self.freeMousePointerLock = [[NSObject alloc] init];
         MLCoreHIDSilenceReset(&_coreHIDSilence);
         self.inputDiagnosticsLock = [[NSObject alloc] init];
         self.pressedMouseButtonsMask = 0;
@@ -1748,26 +1734,13 @@ static unsigned short HIDPositionalKeyCode(unsigned short macKeyCode) {
            self.coreHIDMouseDriver.secondsSinceLastMovementEvent < 0.25;
 }
 
-- (BOOL)hasRecentCoreHIDMouseMovementForAppKitEvent:(NSEvent *)event {
-    if (event == nil) {
-        return [self hasRecentCoreHIDMouseMovement];
-    }
-    if (self.coreHIDRecencyEvent == event) {
-        return self.coreHIDRecencyEventAnswer;
-    }
-    BOOL recent = [self hasRecentCoreHIDMouseMovement];
-    self.coreHIDRecencyEvent = event;
-    self.coreHIDRecencyEventAnswer = recent;
-    return recent;
-}
-
 - (NSString *)coreHIDDiagnosticSummary {
     CoreHIDMouseDriver *driver = self.coreHIDMouseDriver;
     if (driver == nil) {
         return self.lastCoreHIDDiagnosticSummary ?: @"driver=none";
     }
     BOOL silent = NO;
-    @synchronized (self.freeMouseVirtualCursorLock) {
+    @synchronized (self.freeMousePointerLock) {
         silent = [self coreHIDSilenceState]->silent;
     }
     return [NSString stringWithFormat:@"%@ delivered=%d silent=%d failed=%d",
@@ -1830,7 +1803,7 @@ static unsigned short HIDPositionalKeyCode(unsigned short macKeyCode) {
 
     self.coreHIDMouseRuntimeFailed = NO;
     self.coreHIDMouseDidDeliverMovement = NO;
-    @synchronized (self.freeMouseVirtualCursorLock) {
+    @synchronized (self.freeMousePointerLock) {
         MLCoreHIDSilenceReset([self coreHIDSilenceState]);
     }
     self.coreHIDMouseDriver = [[CoreHIDMouseDriver alloc] init];
@@ -1857,7 +1830,7 @@ static unsigned short HIDPositionalKeyCode(unsigned short macKeyCode) {
     self.coreHIDMouseDriver.delegate = nil;
     self.coreHIDMouseDriver = nil;
     self.coreHIDMouseDidDeliverMovement = NO;
-    @synchronized (self.freeMouseVirtualCursorLock) {
+    @synchronized (self.freeMousePointerLock) {
         MLCoreHIDSilenceReset([self coreHIDSilenceState]);
     }
     HIDInvalidateCoreHIDFreeMouseAbsoluteSync(self);
@@ -1907,8 +1880,8 @@ static unsigned short HIDPositionalKeyCode(unsigned short macKeyCode) {
     });
 }
 
-- (MLFreeMouseVirtualCursor *)freeMouseVirtualCursorState {
-    return &_freeMouseVirtualCursor;
+- (MLPointerSampling *)freeMouseSamplingState {
+    return &_freeMouseSampling;
 }
 
 - (MLLivePointerMap *)freeMouseLivePointerMapState {
@@ -1940,7 +1913,7 @@ static unsigned short HIDPositionalKeyCode(unsigned short macKeyCode) {
         return;
     }
 
-    @synchronized (self.freeMouseVirtualCursorLock) {
+    @synchronized (self.freeMousePointerLock) {
         MLCoreHIDSilenceNoteDelivery([self coreHIDSilenceState]);
     }
     if (!self.coreHIDMouseDidDeliverMovement) {
@@ -1957,15 +1930,11 @@ static unsigned short HIDPositionalKeyCode(unsigned short macKeyCode) {
         }
     }
     self.coreHIDMouseRuntimeFailed = NO;
-    BOOL dispatchedVirtualFreeMouse = [self dispatchVirtualFreeMouseDeltaX:deltaX
-                                                                    deltaY:deltaY
-                                                                 sourceTag:@"coreHIDVirtualFreeMouse"];
-    if (dispatchedVirtualFreeMouse) {
-        HIDInvalidateCoreHIDFreeMouseAbsoluteSync(self);
-        [self reconcileFreeMouseVirtualCursorFromLivePointerIfDue];
+    if (HIDShouldUseCoreHIDFreeMouseAbsoluteSync(self) && [self sampleFreeMouseMotion]) {
         return;
     }
-    if (HIDShouldUseCoreHIDFreeMouseAbsoluteSync(self) && self.freeMouseAbsoluteSyncHandler != nil) {
+    if ([[SettingsClass mouseModeFor:self.host.uuid] isEqualToString:@"remote"]) {
+        if (!self.freeMouseAbsoluteSyncHandler) return;
         if (!self.coreHIDFreeMouseAbsoluteSyncScheduled) {
             self.coreHIDFreeMouseAbsoluteSyncScheduled = YES;
             uint64_t scheduleToken = ++self.coreHIDFreeMouseAbsoluteSyncToken;
@@ -2017,9 +1986,7 @@ static unsigned short HIDPositionalKeyCode(unsigned short macKeyCode) {
                                          detailKey:detailKey];
 }
 
-// AppKit has reported pointer motion for a while and CoreHID none: the hybrid free mouse would only be correcting a
-// virtual cursor that never moves. Use the absolute pointer path, as when CoreHID cannot start, and say why: without
-// Input Monitoring CoreHID delivers nothing and reports no error.
+// Without Input Monitoring, CoreHID can deliver nothing and report no error.
 - (void)markCoreHIDMouseSilent {
     if (![NSThread isMainThread]) {
         dispatch_async(dispatch_get_main_queue(), ^{

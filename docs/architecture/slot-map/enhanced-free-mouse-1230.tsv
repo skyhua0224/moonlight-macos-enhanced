@@ -1,0 +1,2 @@
+能力行号	Slot	在用Module	可互换Module	各系统Backend	Adapter	标准文档键	操作系统文档键	软件官方文档键	最强对手与版本	我们现在的实测	目标	FS/ML可用成果	状态
+自由鼠标	壳/Runtime	HIDSupport	AppKit	macOS Quartz	无	不适用	macos-apple-cgevent-init-source-20261119;macos-apple-cgevent-location-20261119;macos-apple-nsscreen-screens-20261230	不适用	46650e13 mouse.cpp:177	8 kHz 单向回放无回跳	无回跳且按键位置正确	复用全局坐标到视图的换算	合成回放，串流未验证

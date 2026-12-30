@@ -14,7 +14,6 @@ static inline BOOL MLCGCursorIsVisibleCompat(void) {
 }
 
 static NSTimeInterval const MLDeferredMouseUncaptureRecoveryDelay = 0.12;
-static CGFloat const MLCoreHIDFreeMouseCorrectionThreshold = 1.5;
 static CGFloat const MLCoreHIDFreeMouseExitHandoffNudge = 1.5;
 static CGFloat const MLCoreHIDFreeMouseExitHandoffMaxProjectedOvershoot = 12.0;
 static CGFloat const MLCoreHIDFreeMouseExitThreshold = 1.0;
@@ -75,7 +74,7 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
     }
 
     if ([self.hidSupport shouldUseCoreHIDFreeMouseAbsoluteSyncForCurrentConfiguration] &&
-        ![self shouldUseCoreHIDVirtualSemanticLocation]) {
+        ![self ownsCoreHIDFreeMouse]) {
         return;
     }
 
@@ -190,7 +189,7 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
     return [self.view convertPoint:windowPoint fromView:nil];
 }
 
-- (BOOL)shouldUseCoreHIDVirtualSemanticLocation {
+- (BOOL)ownsCoreHIDFreeMouse {
     NSWindow *window = self.view.window;
     return self.isRemoteDesktopMode &&
            self.isMouseCaptured &&
@@ -245,7 +244,7 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
     self.pendingFreeMouseReentryEdge = MLFreeMouseExitEdgeNone;
     self.pendingFreeMouseReentryAtMs = 0;
     self.pendingMouseExitedRecapture = NO;
-    [self prepareCoreHIDVirtualCursorForSystemPointerSyncIfNeeded];
+    [self prepareCoreHIDSystemPointerSyncIfNeeded];
 
     BOOL pointerInside = [self isCurrentPointerInsideStreamView];
     Log(LOG_D, @"[diag] CoreHID free mouse focus regain prep: reason=%@ key=%d active=%d pointerInside=%d",
@@ -259,27 +258,19 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
     }
 }
 
-- (BOOL)currentCoreHIDVirtualCursorPoint:(NSPoint *)point referenceSize:(NSSize *)referenceSize {
-    if (![self shouldUseCoreHIDVirtualSemanticLocation]) {
-        return NO;
-    }
-
-    return [self.hidSupport getFreeMouseVirtualCursorPoint:point referenceSize:referenceSize];
-}
-
 - (NSString *)freeMouseSemanticOwnerLabel {
     if (![self.hidSupport shouldUseCoreHIDFreeMouseAbsoluteSyncForCurrentConfiguration]) {
         return @"legacy-appkit";
     }
-    if ([self shouldUseCoreHIDVirtualSemanticLocation]) {
-        return @"captured-virtual";
+    if ([self ownsCoreHIDFreeMouse]) {
+        return @"captured-system";
     }
     return @"released-system";
 }
 
 - (NSString *)freeMouseSemanticSourceLabel {
-    if ([self shouldUseCoreHIDVirtualSemanticLocation]) {
-        return @"corehid-virtual";
+    if ([self ownsCoreHIDFreeMouse]) {
+        return @"live-pointer";
     }
     return @"appkit-system";
 }
@@ -316,9 +307,7 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
     self.coreHIDFreeMouseLastTruthPoint = point;
     self.hasCoreHIDFreeMouseLastTruthPoint = YES;
 
-    // How long the event waited before the main thread took it. The virtual cursor is reconciled against the live
-    // pointer (reconcileHybridFreeMouseAnchorToCurrentPointer), so this does not steer anything: it is the figure
-    // that explains a log in which the free mouse drifts.
+    // Event age is diagnostic only. Motion reads the live pointer.
     NSTimeInterval ageMs = (NSProcessInfo.processInfo.systemUptime - event.timestamp) * 1000.0;
     if (ageMs >= 0.0 && ageMs < 60000.0) {
         self.inputDiagnosticsFreeMouseEventAgeCount += 1;
@@ -378,7 +367,7 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
         return NO;
     }
     if ([self.hidSupport shouldUseCoreHIDFreeMouseAbsoluteSyncForCurrentConfiguration]) {
-        return ![self shouldUseCoreHIDVirtualSemanticLocation];
+        return ![self ownsCoreHIDFreeMouse];
     }
     if ([self usesAbsoluteRemoteDesktopPointerSync]) {
         return NO;
@@ -421,14 +410,7 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
 }
 
 - (NSPoint)viewPointForMouseEvent:(NSEvent *)event {
-    NSPoint virtualPoint = NSZeroPoint;
-    NSSize referenceSize = NSZeroSize;
-    if ([self currentCoreHIDVirtualCursorPoint:&virtualPoint referenceSize:&referenceSize]) {
-        if (referenceSize.width > 0.0 && referenceSize.height > 0.0) {
-            return virtualPoint;
-        }
-    }
-
+    if ([self ownsCoreHIDFreeMouse]) return [self currentMouseLocationInViewCoordinates];
     return [self appKitSemanticViewPointForMouseEvent:event];
 }
 
@@ -441,18 +423,11 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
 }
 
 - (NSPoint)screenPointForMouseEvent:(NSEvent *)event {
-    NSPoint virtualPoint = NSZeroPoint;
-    NSSize referenceSize = NSZeroSize;
-    if ([self currentCoreHIDVirtualCursorPoint:&virtualPoint referenceSize:&referenceSize] &&
-        self.view.window != nil) {
-        NSPoint windowPoint = [self.view convertPoint:virtualPoint toView:nil];
-        return [self.view.window convertPointToScreen:windowPoint];
-    }
-
+    if ([self ownsCoreHIDFreeMouse]) return NSEvent.mouseLocation;
     return [self appKitSemanticScreenPointForMouseEvent:event];
 }
 
-- (void)prepareCoreHIDVirtualCursorForSystemPointerSyncIfNeeded {
+- (void)prepareCoreHIDSystemPointerSyncIfNeeded {
     if (![self.hidSupport shouldUseCoreHIDFreeMouseAbsoluteSyncForCurrentConfiguration]) {
         return;
     }
@@ -465,7 +440,7 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
         currentPoint.y,
         (long)self.pendingFreeMouseReentryEdge,
         self.pendingMouseExitedRecapture ? 1 : 0);
-    [self.hidSupport resetFreeMouseVirtualCursorState];
+    [self.hidSupport invalidateFreeMouseLivePointerMap];
     self.hasCoreHIDFreeMouseLastTruthPoint = NO;
 }
 
@@ -690,8 +665,6 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
         return;
     }
 
-    [self.hidSupport updateFreeMouseVirtualCursorAnchorWithViewPoint:viewPoint
-                                                      referenceSize:self.view.bounds.size];
     [self.hidSupport sendAbsoluteMousePositionForViewPoint:viewPoint
                                              referenceSize:self.view.bounds.size
                                              clampToBounds:clampToBounds];
@@ -1224,85 +1197,24 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
             return;
         }
     }
-    [self.hidSupport updateFreeMouseVirtualCursorAnchorWithViewPoint:currentPoint
-                                                      referenceSize:self.view.bounds.size];
     [self.hidSupport sendAbsoluteMousePositionForViewPoint:currentPoint
                                              referenceSize:self.view.bounds.size
                                              clampToBounds:YES];
 }
 
-- (void)reconcileHybridFreeMouseAnchorToCurrentPointer {
-    [self reconcileHybridFreeMouseAnchorToCurrentPointerForEvent:nil];
-}
-
-- (void)reconcileHybridFreeMouseAnchorToCurrentPointerForEvent:(NSEvent *)event {
-    // The CoreHID thread also reconciles the virtual cursor, against the pointer read through a map this method
-    // calibrates (FreeMouseLivePointer.h). Every way out below that is not "CoreHID is quiet" leaves the map invalid.
-    if (![self supportsRemoteDesktopCursorSync] || ![self hasReadyInputContext] || !self.view.window) {
+// Use the fixed view origin, never the difference of two samples of a moving pointer.
+// The primary screen is first, even if another display owns the key window (macos-apple-nsscreen-screens-20261230).
+- (void)refreshFreeMouseMap {
+    NSWindow *window = self.view.window;
+    NSScreen *primary = NSScreen.screens.firstObject;
+    if (!window || !primary || !self.isRemoteDesktopMode || !self.isMouseCaptured ||
+        self.edgeMenuTemporaryReleaseActive || self.edgeMenuDragging || self.edgeMenuMenuVisible) {
         [self.hidSupport invalidateFreeMouseLivePointerMap];
         return;
     }
-    if (self.edgeMenuTemporaryReleaseActive || self.edgeMenuDragging || self.edgeMenuMenuVisible) {
-        [self.hidSupport invalidateFreeMouseLivePointerMap];
-        return;
-    }
-    if (![self.hidSupport shouldUseCoreHIDFreeMouseAbsoluteSyncForCurrentConfiguration]) {
-        [self.hidSupport invalidateFreeMouseLivePointerMap];
-        return;
-    }
-
-    // Only once this capture has had a mouse event, as before.
-    if (!self.hasCoreHIDFreeMouseLastTruthPoint) {
-        [self.hidSupport invalidateFreeMouseLivePointerMap];
-        return;
-    }
-
-    // The virtual cursor is checked against the pointer as it is now. The location stored in an AppKit mouse event was
-    // taken when the event was created; by the time the main thread runs this the raw CoreHID motion has gone on, and
-    // a pointer that old makes the cursor jump back by (speed x queue time) and teaches it too small a gain.
-    // NSEvent.mouseLocation is the current position and does not depend on the event queue.
-    // (Sources: macos-apple-nsevent-mouselocation-20261118 "returns the location regardless of the current event or
-    // pending events", macos-apple-nsevent-locationinwindow-20261118.)
-    NSPoint currentPoint = [self currentMouseLocationInViewCoordinates];
-    NSRect toleranceBounds = NSInsetRect(self.view.bounds, -2.0, -2.0);
-    if (!NSPointInRect(currentPoint, toleranceBounds)) {
-        [self.hidSupport invalidateFreeMouseLivePointerMap];
-        return;
-    }
-    [self.hidSupport updateFreeMouseLivePointerMapWithViewPoint:currentPoint
-                                                  referenceSize:self.view.bounds.size
-                                                    viewFlipped:self.view.isFlipped];
-
-    // The virtual cursor is only moved by CoreHID. With no CoreHID motion in the last quarter second it stands still
-    // while the pointer goes on, so every event would be "far" from it and get a correction on top of what HIDSupport
-    // sends for the event itself. HIDSupport sends that event's position as the only thing for it and moves the anchor
-    // to the pointer, so there is nothing to reconcile here.
-    // Read once for the event: HIDSupport mouseMoved: uses the same answer for it (hasRecentCoreHIDMouseMovementForAppKitEvent:).
-    if (![self.hidSupport hasRecentCoreHIDMouseMovementForAppKitEvent:event]) {
-        return;
-    }
-
-    double drift = 0.0;
-    BOOL corrected = [self.hidSupport reconcileFreeMouseVirtualCursorToViewPoint:currentPoint
-                                                                   referenceSize:self.view.bounds.size
-                                                             correctionThreshold:MLCoreHIDFreeMouseCorrectionThreshold
-                                                                        driftOut:&drift];
-    if (corrected) {
-        self.inputDiagnosticsFreeMouseCorrections += 1;
-        if (drift > self.inputDiagnosticsFreeMouseCorrectionMaxDrift) {
-            self.inputDiagnosticsFreeMouseCorrectionMaxDrift = drift;
-        }
-        // At most four lines a second: the largest corrections are what the log is for, and the count and the largest
-        // drift of all of them are in the statistics line.
-        NSTimeInterval logNow = NSProcessInfo.processInfo.systemUptime;
-        if (self.inputDiagnosticsDetailActiveForStream && drift >= 12.0 &&
-            logNow - self.inputDiagnosticsFreeMouseCorrectionLastLogUptime >= 0.25) {
-            self.inputDiagnosticsFreeMouseCorrectionLastLogUptime = logNow;
-            NSPoint eventPoint = self.coreHIDFreeMouseLastTruthPoint;
-            Log(LOG_D, @"[inputdiag] free-mouse correction drift=%.1f current=(%.1f,%.1f) lastEvent=(%.1f,%.1f)",
-                drift, currentPoint.x, currentPoint.y, eventPoint.x, eventPoint.y);
-        }
-    }
+    NSPoint origin = [window convertPointToScreen:[self.view convertPoint:self.view.bounds.origin toView:nil]];
+    origin.y = NSMaxY(primary.frame) - origin.y;
+    [self.hidSupport updateFreeMouseMapWithGlobalOrigin:origin size:self.view.bounds.size flipped:self.view.isFlipped];
 }
 
 - (NSPoint)resolvedAbsoluteSyncViewPointForMouseEvent:(NSEvent *)event
@@ -1369,8 +1281,6 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
     NSPoint resolvedPoint = [self resolvedAbsoluteSyncViewPointForMouseEvent:event
                                                                clampToBounds:clampToBounds
                                                                       reason:@"event-sync"];
-    [self.hidSupport updateFreeMouseVirtualCursorAnchorWithViewPoint:resolvedPoint
-                                                      referenceSize:self.view.bounds.size];
     [self.hidSupport sendAbsoluteMousePositionForViewPoint:resolvedPoint
                                              referenceSize:self.view.bounds.size
                                              clampToBounds:clampToBounds];
@@ -1400,31 +1310,7 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
         return;
     }
 
-    if ([self.hidSupport shouldUseCoreHIDFreeMouseAbsoluteSyncForCurrentConfiguration] &&
-        ![self shouldUseCoreHIDVirtualSemanticLocation]) {
-        if (pressed) {
-            [self.hidSupport mouseDown:event withButton:button];
-        } else {
-            [self.hidSupport mouseUp:event withButton:button];
-        }
-        return;
-    }
-
-    NSPoint point = [self viewPointForMouseEvent:event];
-    if (!NSPointInRect(point, self.view.bounds)) {
-        if (pressed) {
-            [self.hidSupport mouseDown:event withButton:button];
-        } else {
-            [self.hidSupport mouseUp:event withButton:button];
-        }
-        return;
-    }
-
-    NSPoint resolvedPoint = [self resolvedAbsoluteSyncViewPointForMouseEvent:event
-                                                               clampToBounds:YES
-                                                                      reason:@"button-sync"];
-    [self.hidSupport updateFreeMouseVirtualCursorAnchorWithViewPoint:resolvedPoint
-                                                      referenceSize:self.view.bounds.size];
+    NSPoint resolvedPoint = [self actualAppKitViewPointForBoundaryOrGestureEvent:event];
     [self.hidSupport sendMouseButton:button
                              pressed:pressed
                    syncedToViewPoint:resolvedPoint
@@ -1442,12 +1328,12 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
     }
 
     if ([self.hidSupport shouldUseCoreHIDFreeMouseAbsoluteSyncForCurrentConfiguration] &&
-        ![self shouldUseCoreHIDVirtualSemanticLocation]) {
+        ![self ownsCoreHIDFreeMouse]) {
         return NO;
     }
 
     [self reassertHiddenLocalCursorIfNeededWithReason:reason ?: @"hybrid-free-mouse-sync"];
-    [self syncRemoteCursorToMouseEvent:event clampToBounds:YES];
+    [self.hidSupport sampleFreeMouseMotion];
     self.pendingHybridRemoteCursorSync = NO;
     Log(LOG_D, @"[diag] Hybrid free mouse cursor sync completed: reason=%@",
         reason ?: @"unknown");
@@ -1637,7 +1523,7 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
     NSPoint syncPoint = [self shouldUseCoreHIDTightFreeMouseHandoff]
         ? [self currentMouseLocationInViewCoordinates]
         : [self viewPointForMouseEvent:event];
-    [self prepareCoreHIDVirtualCursorForSystemPointerSyncIfNeeded];
+    [self prepareCoreHIDSystemPointerSyncIfNeeded];
     [self syncRemoteCursorToViewPoint:syncPoint clampToBounds:YES];
     [self ensureStreamWindowKeyIfPossible];
     [self rearmMouseCaptureIfPossibleWithReason:@"free-mouse-edge-return"];
@@ -1663,7 +1549,7 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
 
     if ([self usesAbsoluteRemoteDesktopPointerSync] ||
         [self.hidSupport shouldUseCoreHIDFreeMouseAbsoluteSyncForCurrentConfiguration]) {
-        [self prepareCoreHIDVirtualCursorForSystemPointerSyncIfNeeded];
+        [self prepareCoreHIDSystemPointerSyncIfNeeded];
         [self syncRemoteCursorToMouseEvent:event clampToBounds:YES];
     }
 
@@ -1703,7 +1589,7 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
         }
     }
 
-    [self prepareCoreHIDVirtualCursorForSystemPointerSyncIfNeeded];
+    [self prepareCoreHIDSystemPointerSyncIfNeeded];
     [self syncRemoteCursorToMouseEvent:event clampToBounds:YES];
     [self rearmMouseCaptureIfPossibleWithReason:@"free-mouse-pointer-engaged"];
     return self.isMouseCaptured;
@@ -1801,7 +1687,7 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
 - (void)refreshMouseMovedAcceptanceState {
     NSWindow *window = self.view.window;
     if (!window) {
-        [self.hidSupport setFreeMouseVirtualCursorActive:NO];
+        [self.hidSupport setFreeMousePointerActive:NO];
         return;
     }
 
@@ -1812,7 +1698,7 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
                         (self.pendingMouseExitedRecapture && self.isRemoteDesktopMode);
     window.acceptsMouseMovedEvents = shouldAccept;
 
-    BOOL shouldActivateVirtualCursor = self.isRemoteDesktopMode &&
+    BOOL activateFreeMouse = self.isRemoteDesktopMode &&
                                        self.isMouseCaptured &&
                                        !self.stopStreamInProgress &&
                                        !self.reconnectInProgress &&
@@ -1820,17 +1706,8 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
                                        !self.edgeMenuDragging &&
                                        !self.edgeMenuMenuVisible &&
                                        [self hasReadyInputContext];
-    [self.hidSupport setFreeMouseVirtualCursorActive:shouldActivateVirtualCursor];
-    if (shouldActivateVirtualCursor && [self isCurrentPointerInsideStreamView]) {
-        BOOL hasVirtualAnchor = NO;
-        if ([self.hidSupport shouldUseCoreHIDFreeMouseAbsoluteSyncForCurrentConfiguration]) {
-            hasVirtualAnchor = [self.hidSupport getFreeMouseVirtualCursorPoint:NULL referenceSize:NULL];
-        }
-        if (![self.hidSupport shouldUseCoreHIDFreeMouseAbsoluteSyncForCurrentConfiguration] || !hasVirtualAnchor) {
-            [self.hidSupport updateFreeMouseVirtualCursorAnchorWithViewPoint:[self currentMouseLocationInViewCoordinates]
-                                                              referenceSize:self.view.bounds.size];
-        }
-    }
+    [self.hidSupport setFreeMousePointerActive:activateFreeMouse];
+    if (activateFreeMouse) [self refreshFreeMouseMap];
 }
 - (void)rearmMouseCaptureIfPossibleWithReason:(NSString *)reason {
     [self refreshDirectCapsLockCapture];
@@ -2239,7 +2116,7 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
     }
     if (self.isRemoteDesktopMode && !self.isMouseCaptured) {
         [self ensureStreamWindowKeyIfPossible];
-        [self prepareCoreHIDVirtualCursorForSystemPointerSyncIfNeeded];
+        [self prepareCoreHIDSystemPointerSyncIfNeeded];
         [self syncRemoteCursorToMouseEvent:event clampToBounds:YES];
         [self rearmMouseCaptureIfPossibleWithReason:@"mouse-entered-view"];
     }
@@ -2494,7 +2371,7 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
 
 - (void)mouseMoved:(NSEvent *)event {
     [self updateCoreHIDFreeMouseTruthPointFromEvent:event];
-    [self reconcileHybridFreeMouseAnchorToCurrentPointerForEvent:event];
+    if (self.isRemoteDesktopMode) [self refreshFreeMouseMap];
     if ([self handleEdgeMenuTemporaryReleaseForEvent:event]) {
         return;
     }
@@ -2525,7 +2402,7 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
 
 - (void)mouseDragged:(NSEvent *)event {
     [self updateCoreHIDFreeMouseTruthPointFromEvent:event];
-    [self reconcileHybridFreeMouseAnchorToCurrentPointerForEvent:event];
+    if (self.isRemoteDesktopMode) [self refreshFreeMouseMap];
     if ([self handleEdgeMenuTemporaryReleaseForEvent:event]) {
         return;
     }
@@ -2555,7 +2432,7 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
 
 - (void)rightMouseDragged:(NSEvent *)event {
     [self updateCoreHIDFreeMouseTruthPointFromEvent:event];
-    [self reconcileHybridFreeMouseAnchorToCurrentPointerForEvent:event];
+    if (self.isRemoteDesktopMode) [self refreshFreeMouseMap];
     if ([self handleEdgeMenuTemporaryReleaseForEvent:event]) {
         return;
     }
@@ -2585,7 +2462,7 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
 
 - (void)otherMouseDragged:(NSEvent *)event {
     [self updateCoreHIDFreeMouseTruthPointFromEvent:event];
-    [self reconcileHybridFreeMouseAnchorToCurrentPointerForEvent:event];
+    if (self.isRemoteDesktopMode) [self refreshFreeMouseMap];
     if ([self handleEdgeMenuTemporaryReleaseForEvent:event]) {
         return;
     }
