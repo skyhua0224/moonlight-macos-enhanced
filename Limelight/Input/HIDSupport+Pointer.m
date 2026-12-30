@@ -358,6 +358,7 @@ static CVReturn displayLinkOutputCallback(CVDisplayLinkRef displayLink,
         return kCVReturnError;
     }
 
+    const NSPoint stick = me.mouseStick;
     CGFloat deltaX, deltaY;
     deltaX = me.mouseDeltaX;
     deltaY = me.mouseDeltaY;
@@ -404,13 +405,13 @@ static CVReturn displayLinkOutputCallback(CVDisplayLinkRef displayLink,
     }
     
     // Mouse Emulation Movement
-    if (me.controller.isMouseMode && me.shouldSendInputEvents) {
+    if ((stick.x || stick.y) && me.shouldSendInputEvents) {
         PML_INPUT_STREAM_CONTEXT inputCtx = HIDInputContext(me);
         if (!inputCtx) {
             return kCVReturnSuccess;
         }
-        short rx = me.controller.lastRightStickX;
-        short ry = me.controller.lastRightStickY;
+        short rx = stick.x;
+        short ry = stick.y;
         short deadzone = 4000;
         float sensitivity = 15.0f; // Approx match to Qt/ControllerSupport
         

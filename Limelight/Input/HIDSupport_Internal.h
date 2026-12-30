@@ -20,6 +20,7 @@
 #include "Limelight.h"
 #include "Limelight-internal.h"
 #include "XboxHIDLayout.h"
+#include "SteamHIDLayout.h"
 
 #import <Carbon/Carbon.h>
 #import <IOKit/hid/IOHIDManager.h>
@@ -39,6 +40,18 @@
 @property (nonatomic) uint32_t physicalButtons;
 @property (nonatomic) int family;            // pad_family
 @property (nonatomic, copy) NSString *memoryKey;
+// Steam Controller only.
+@property (nonatomic) BOOL steamExtras;      // announced with a touchpad, and motion when it is on
+@property (nonatomic) steam_state steamState;
+@property (nonatomic, strong, nullable) dispatch_source_t steamRumbleTimer;
+@property (atomic) uint32_t steamMotors;
+@property (nonatomic, strong, nullable) NSObject *steamWrite;
+@property (nonatomic) unsigned steamTouches; // bit 0 left trackpad, bit 1 right one: contacts the host holds
+@property (nonatomic) unsigned short gyroRateHz;
+@property (nonatomic) unsigned short accelRateHz;
+@property (nonatomic) CFAbsoluteTime lastGyroSent;
+@property (nonatomic) CFAbsoluteTime lastAccelSent;
+@property (nonatomic) BOOL gyroMoving;       // the last rotation rate sent was not zero
 @end
 
 @interface HIDSupport () <CoreHIDMouseDriverDelegate>
@@ -55,7 +68,14 @@
 @property (nonatomic) dispatch_queue_t rumbleQueue;
 @property (nonatomic, strong) NSDictionary *mappings;
 @property (nonatomic) IOHIDManagerRef hidManager;
-@property (nonatomic, strong) Controller *controller;
+@property (nonatomic, strong, nullable) NSTimer *steamSettingsTimer;
+@property (nonatomic) BOOL steamSleeping;
+@property (nonatomic, strong, nullable) dispatch_queue_t steamSettingsQueue;
+@property (nonatomic) float steamGyroSensitivity;
+@property (atomic, strong) Controller *controller;
+@property (atomic) NSPoint mouseStick;
+@property (nonatomic, weak) Controller *mouseOwner;
+@property (nonatomic, weak) Controller *menuOwner;
 @property (nonatomic) BOOL gamepadMouseModeEnabled;
 @property (nonatomic) BOOL gamepadMouseModeLongPressMenuEnabled;
 @property (nonatomic) BOOL gamepadMenuPressed;
@@ -179,6 +199,7 @@
 - (BOOL)assignPlayerForPad:(HIDPadSlot *)pad;
 - (xbox_stick_shaping)xboxStickShapingForRightStick:(BOOL)right;
 - (void)runWithPadSlot:(HIDPadSlot *)slot body:(void (^)(void))body;
+- (void)resetSteamPad:(HIDPadSlot *)pad;
 - (unsigned)hidActiveMaskFor:(HIDPadSlot *)slot;
 - (void)updateGamepadMenuGesture;
 - (void)setGamepadMouseModeActive:(BOOL)active;
@@ -247,6 +268,11 @@
                            momentumPhase:(NSEventPhase)momentumPhase
                               dispatchedX:(short)dispatchedX
                               dispatchedY:(short)dispatchedY;
+@end
+
+@interface HIDSupport (SteamSettings)
+- (void)sendSteamSettings;
+- (void)steamPowerChanged:(NSNotification *)notification;
 @end
 
 @interface HIDSupport (PointerInternal)
@@ -354,6 +380,10 @@ static inline BOOL isKingKong(IOHIDDeviceRef device) {
     UInt16 vendorId = usbIdFromDevice(device, @kIOHIDVendorIDKey);
     UInt16 productId = usbIdFromDevice(device, @kIOHIDProductIDKey);
     return vendorId == 0x045E && productId == 0x02e0;
+}
+
+static inline BOOL isSteamController(IOHIDDeviceRef device) {
+    return steam_is_controller(usbIdFromDevice(device, @kIOHIDVendorIDKey), usbIdFromDevice(device, @kIOHIDProductIDKey));
 }
 
 static inline BOOL isPlayStation(IOHIDDeviceRef device) {

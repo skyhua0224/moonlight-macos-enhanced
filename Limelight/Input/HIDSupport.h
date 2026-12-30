@@ -62,6 +62,8 @@ typedef void (^HIDFreeMouseAbsoluteSyncHandler)(void);
 /// whether a DualSense is listed right now. A stream sets it once at start, so a DualSense that connects later does not
 /// switch the HID driver's pads off.
 @property(nonatomic) NSInteger controllerDriverOverride;
+/// The host asks for motion reports of one player's pad. Any thread.
+- (void)setMotionEventState:(unsigned short)controllerNumber motionType:(unsigned char)motionType reportRateHz:(unsigned short)reportRateHz;
 /// Opens the send gate for a real pad's first parsed value or report (runs hidTakesPadHandler first). Main thread only.
 - (void)markHIDGamepadReportSeen;
 /// What IOHIDManager delivered for the gamepad-class devices it matches, counted whether or not a parser knows the
@@ -76,7 +78,7 @@ typedef void (^HIDFreeMouseAbsoluteSyncHandler)(void);
 - (NSString *)hidDiagnosticSummary;
 @property(nonatomic, copy) uint64_t (^controllerShortcutHandler)(unsigned short, uint32_t);
 - (void)refreshControllerShortcutOutput;
-- (void)toggleControllerMouseMode;
+- (void)toggleControllerMouseModeForPlayer:(unsigned short)player;
 @property(atomic) TemporaryHost *host;
 @property(nonatomic, assign) void *inputContext;
 @property(nonatomic, copy) HIDFreeMouseAbsoluteSyncHandler freeMouseAbsoluteSyncHandler;
@@ -181,6 +183,7 @@ typedef void (^HIDFreeMouseAbsoluteSyncHandler)(void);
 @interface HIDSupport (RumbleOutput)
 - (void)submitAuthoredRumbleLow:(unsigned short)low high:(unsigned short)high
                      sequence:(uint32_t)sequence discontinuity:(BOOL)discontinuity;
+- (void)rumbleForPlayer:(unsigned short)player low:(UInt16)low high:(UInt16)high;
 - (void)rumbleLowFreqMotor:(unsigned short)lowFreqMotor
              highFreqMotor:(unsigned short)highFreqMotor;
 @end

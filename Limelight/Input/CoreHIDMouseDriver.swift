@@ -316,6 +316,7 @@ final class CoreHIDMouseDriver: NSObject {
 
   @available(macOS 15.0, *)
   private func shouldMonitorDevice(_ client: HIDDeviceClient) async -> Bool {
+    if steam_is_controller(client.vendorID, client.productID) { return false }
     let rawProduct = await client.product?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "?"
     if await client.isBuiltIn {
       noteDeviceCounter { $0.devicesRejectedBuiltIn += 1 }

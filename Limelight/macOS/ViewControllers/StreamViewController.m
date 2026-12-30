@@ -777,7 +777,8 @@ highFreqMotor:(unsigned short)highFreqMotor {
 - (void)handleControllerShortcutAction:(NSString *)action player:(unsigned short)player {
     if (!self.controllerShortcutRuntime.active || self.stopStreamInProgress) return;
     if ([action isEqualToString:@"toggleGamepadMouseMode"]) {
-        if (player >= CONTROLLER_SHORTCUT_HID_PLAYER_BASE || self.controllerSupport == nil) [self.hidSupport toggleControllerMouseMode];
+        if (player >= CONTROLLER_SHORTCUT_HID_PLAYER_BASE || self.controllerSupport == nil)
+            [self.hidSupport toggleControllerMouseModeForPlayer:player >= CONTROLLER_SHORTCUT_HID_PLAYER_BASE ? player - CONTROLLER_SHORTCUT_HID_PLAYER_BASE : player];
         else [self.controllerSupport toggleControllerMouseModeForPlayer:player];
     } else if ([action isEqualToString:@"toggleFullscreen"]) {
         if ([self isWindowFullscreen]) [self switchToWindowedMode:nil];
@@ -2436,7 +2437,7 @@ highFreqMotor:(unsigned short)highFreqMotor {
             if ([self controllerSupportOwnsPlayer:controllerNumber]) {
                 [self.controllerSupport rumble:controllerNumber lowFreqMotor:lowFreqMotor highFreqMotor:highFreqMotor];
             } else {
-                [self.hidSupport rumbleLowFreqMotor:lowFreqMotor highFreqMotor:highFreqMotor];
+                [self.hidSupport rumbleForPlayer:controllerNumber low:lowFreqMotor high:highFreqMotor];
             }
         }
     }
@@ -2502,7 +2503,7 @@ highFreqMotor:(unsigned short)highFreqMotor {
 - (void)controllerRumbleFallback:(unsigned short)number low:(unsigned short)low high:(unsigned short)high {
     // Legacy HID backend is single-device. Never misroute another player's output.
     if (number == 0 && self.hidSupport.shouldSendInputEvents) {
-        [self.hidSupport rumbleLowFreqMotor:low highFreqMotor:high];
+        [self.hidSupport rumbleForPlayer:number low:low high:high];
     }
 }
 
@@ -2529,6 +2530,7 @@ highFreqMotor:(unsigned short)highFreqMotor {
 - (void)setMotionEventState:(unsigned short)controllerNumber
                   motionType:(unsigned char)motionType
                 reportRateHz:(unsigned short)reportRateHz {
+    [self.hidSupport setMotionEventState:controllerNumber motionType:motionType reportRateHz:reportRateHz];
     if (!self.hidSupport.shouldSendInputEvents) {
         return;
     }

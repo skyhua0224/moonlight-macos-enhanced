@@ -448,6 +448,9 @@ static short HIDVirtualKeyForTypedCharacter(UniChar character) {
             }
         }
         [self rumbleLowFreqMotor:0 highFreqMotor:0];
+        for (HIDPadSlot *slot in self.padSlots) {
+            if (slot.steamRumbleTimer) [self rumbleForPlayer:slot.player low:0 high:0];
+        }
         ControllerMenuGesture gesture = self.controller.menuGesture;
         ControllerMenuGestureInterrupt(&gesture, self.gamepadMenuPressed);
         self.controller.menuGesture = gesture;
@@ -458,6 +461,7 @@ static short HIDVirtualKeyForTypedCharacter(UniChar character) {
 
 - (void)setInputContext:(void *)inputContext {
     _inputContext = inputContext;
+    dispatch_async(dispatch_get_main_queue(), ^{ [self sendSteamSettings]; });
     [self syncScrollTraceDiagnosticsPreferenceToInputContext];
 }
 
@@ -933,6 +937,7 @@ static int HIDPadFamilyOfDevice(IOHIDDeviceRef device) {
     if (isXbox(device) || isKingKong(device)) return PAD_FAMILY_XBOX;
     if (isPS4(device)) return PAD_FAMILY_PLAYSTATION;
     if (isNintendo(device)) return PAD_FAMILY_NINTENDO;
+    if (isSteamController(device)) return PAD_FAMILY_STEAM;
     return PAD_FAMILY_UNKNOWN;  // a DualSense or anything else: GameController carries it, the HID driver says nothing
 }
 
@@ -966,6 +971,35 @@ static int HIDPadFamilyOfDevice(IOHIDDeviceRef device) {
     return nil;
 }
 
+// A pad that is gone: it frees its number, and the host drops its virtual pad.
+- (void)retirePadSlot:(HIDPadSlot *)gone {
+    if (gone.steamRumbleTimer) dispatch_source_cancel(gone.steamRumbleTimer);
+    gone.steamRumbleTimer = nil;
+    gone.steamWrite = nil;
+    if (self.mouseOwner == gone.controller) {
+        self.mouseOwner = nil;
+        [self setGamepadMouseModeActive:NO];
+    }
+    if (gone.player >= 0) {
+        const int player = gone.player;
+        gone.player = -1;
+        if (self.hidPadReleaseHandler != nil) self.hidPadReleaseHandler(player);
+        if (self.controllerDriver == 0 && gone.announced) {
+            PML_INPUT_STREAM_CONTEXT input = HIDInputContext(self);
+            if (HIDValidateInputContext(input, "hid-pad-removed")) {
+                const unsigned mask = [self hidActiveMaskFor:nil];
+                [self traceHIDControllerSend:"removal" player:player mask:(int)mask];
+                HIDDispatchInput(self, input, ^{
+                    LiSendMultiControllerEventCtx(input, player, mask, 0, 0, 0, 0, 0, 0, 0);
+                });
+            }
+        }
+    }
+    BOOL anySpeaking = NO;
+    for (HIDPadSlot *slot in self.padSlots) anySpeaking = anySpeaking || (slot != gone && slot.reportSeen);
+    if (!anySpeaking) self.hidGamepadReportSeen = NO;
+}
+
 // Runs a callback's body as the pad of `slot`. Gamepad-mouse mode and the Menu long press belong to the stream, not to a
 // pad: they are copied in from the base controller and back out.
 - (void)runWithPadSlot:(HIDPadSlot *)slot body:(void (^)(void))body {
@@ -990,9 +1024,7 @@ static int HIDPadFamilyOfDevice(IOHIDDeviceRef device) {
     base.isMouseMode = pad.isMouseMode;
     base.lastMouseModeButtonFlags = pad.lastMouseModeButtonFlags;
     base.menuGesture = pad.menuGesture;
-    // The display tick moves the pointer from the base controller in gamepad-mouse mode: it follows the pad that spoke last.
-    base.lastRightStickX = pad.lastRightStickX;
-    base.lastRightStickY = pad.lastRightStickY;
+    if (self.mouseOwner == pad) self.mouseStick = NSMakePoint(pad.lastRightStickX, pad.lastRightStickY);
 }
 
 // The pad's player number, taken on its first send. NO when none is free.
@@ -1100,10 +1132,11 @@ static int HIDPadFamilyOfDevice(IOHIDDeviceRef device) {
         if (!pad.announced) {
             // The host builds this pad's virtual pad from what it is told here: its real make, never the session's
             // declared type (an Xbox pad is not a PlayStation pad because a DualSense is also connected).
-            const unsigned wireType = pad_wire_type((pad_family)pad.family, PAD_WIRE_UNKNOWN);
-            const uint32_t supportedButtons = A_FLAG | B_FLAG | X_FLAG | Y_FLAG | UP_FLAG | DOWN_FLAG | LEFT_FLAG | RIGHT_FLAG |
+            unsigned wireType = pad_wire_type((pad_family)pad.family, PAD_WIRE_UNKNOWN);
+            uint32_t supportedButtons = A_FLAG | B_FLAG | X_FLAG | Y_FLAG | UP_FLAG | DOWN_FLAG | LEFT_FLAG | RIGHT_FLAG |
                                               LB_FLAG | RB_FLAG | PLAY_FLAG | BACK_FLAG | LS_CLK_FLAG | RS_CLK_FLAG | SPECIAL_FLAG | MISC_FLAG;
-            const uint16_t capabilities = LI_CCAP_ANALOG_TRIGGERS | LI_CCAP_RUMBLE;
+            uint16_t capabilities = LI_CCAP_ANALOG_TRIGGERS | LI_CCAP_RUMBLE;
+            if (pad.family == PAD_FAMILY_STEAM) [self describeSteamPad:pad wireType:&wireType buttons:&supportedButtons capabilities:&capabilities];
             pad.announced = YES;
             Log(LOG_I, @"[controller-send] hid arrival player=%d mask=0x%x type=%u capabilities=%u pad=%@", playerIndex, activeMask, wireType,
                 (unsigned)capabilities, pad.memoryKey);
@@ -2327,6 +2360,7 @@ static const char *HIDParserName(IOHIDDeviceRef device) {
     if (isPS4(device)) return "ps4-reports";
     if (isPlayStation(device)) return "ds5-reports";
     if (isNintendo(device)) return "switch-reports";
+    if (isSteamController(device)) return "steam-reports";
     return "none";
 }
 
@@ -2413,16 +2447,128 @@ void myHIDCallback(void* context, IOReturn result, void* sender, IOHIDValueRef v
         } else if (isKingKong(device)) {
             HIDHandleXboxFamilyValue(self, device, elem, usagePage, usage, intValue, YES);
         }
-        if (slot != nil && self.controllerDriver == 0) {
+        // A Steam Controller is read from its reports; its values say nothing more.
+        if (slot != nil && slot.family != PAD_FAMILY_STEAM && self.controllerDriver == 0) {
             [self sendControllerEvent];
         }
     }];
+}
+
+// The trackpads and the motion sensors, for a pad announced with them. Input that is paused, or used as a mouse, lets go of
+// what the host holds.
+static void HIDSendSteamExtras(HIDSupport *self, HIDPadSlot *pad, const steam_state *state) {
+    if (!pad.steamExtras || !pad.announced || pad.player < 0 || !state->full) return;
+    PML_INPUT_STREAM_CONTEXT input = HIDInputContext(self);
+    if (!HIDValidateInputContext(input, "steam-extras")) return;
+    const uint8_t player = (uint8_t)pad.player;
+    const BOOL paused = !self.shouldSendInputEvents || self.controller.isMouseMode;
+
+    const steam_state last = pad.steamState;
+    const uint32_t touchButtons[2] = {STEAM_LEFT_PAD_TOUCH, STEAM_RIGHT_PAD_TOUCH};
+    for (uint32_t i = 0; i < 2; i++) {
+        const unsigned bit = 1u << i;
+        const BOOL wasDown = (pad.steamTouches & bit) != 0;
+        const BOOL down = !paused && (state->buttons & touchButtons[i]) != 0;
+        if (!down && !wasDown) continue;
+        if (down && wasDown && memcmp(&state->pads[i], &last.pads[i], sizeof(steam_pad)) == 0) continue;
+        const uint8_t event = !down ? LI_TOUCH_EVENT_UP : wasDown ? LI_TOUCH_EVENT_MOVE : LI_TOUCH_EVENT_DOWN;
+        const steam_touch touch = steam_touch_from_pad(down ? state->pads[i] : last.pads[i], i == 1);
+        pad.steamTouches = down ? (pad.steamTouches | bit) : (pad.steamTouches & ~bit);
+        HIDDispatchInput(self, input, ^{
+            LiSendControllerTouchEventCtx(input, player, event, i, touch.x, touch.y, down ? touch.pressure : 0.0f);
+        });
+    }
+
+    const CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (pad.accelRateHz > 0 && !paused && now - pad.lastAccelSent >= 0.9 / pad.accelRateHz) {
+        float accel[3];
+        steam_motion(state->accel, STEAM_ACCEL_FULL_SCALE, accel);
+        const float x = accel[0], y = accel[1], z = accel[2];
+        pad.lastAccelSent = now;
+        HIDDispatchInput(self, input, ^{ LiSendControllerMotionEventCtx(input, player, LI_MOTION_TYPE_ACCEL, x, y, z); });
+    }
+    // The host keeps the last rotation rate it was given, so a pause says zero once.
+    const BOOL sendGyro = pad.gyroRateHz > 0 && (paused ? pad.gyroMoving : now - pad.lastGyroSent >= 0.9 / pad.gyroRateHz);
+    if (sendGyro) {
+        float gyro[3] = {0};
+        if (!paused) steam_motion(state->gyro, STEAM_GYRO_FULL_SCALE * self.steamGyroSensitivity, gyro);
+        const float x = gyro[0], y = gyro[1], z = gyro[2];
+        pad.lastGyroSent = now;
+        pad.gyroMoving = !paused;
+        HIDDispatchInput(self, input, ^{ LiSendControllerMotionEventCtx(input, player, LI_MOTION_TYPE_GYRO, x, y, z); });
+    }
+}
+
+static void HIDHandleSteamReport(HIDSupport *self, IOHIDDeviceRef device, const uint8_t *report, CFIndex length) {
+    HIDPadSlot *pad = self.currentPad;
+    if (pad == nil || length <= 0 || self.steamSleeping) return;
+    if (steam_is_puck(usbIdFromDevice(device, @kIOHIDProductIDKey))) {
+        const steam_wireless wireless = steam_parse_wireless(report, (size_t)length);
+        if (wireless != STEAM_WIRELESS_NONE) Log(LOG_I, @"[controller-hid] Steam Controller puck: %s", wireless == STEAM_WIRELESS_CONNECT ? "connected" : "disconnected");
+        if (wireless == STEAM_WIRELESS_DISCONNECT) {
+            [self resetSteamPad:pad];
+            [self sendSteamSettings];
+            return;
+        }
+    }
+    steam_state state = {0};
+    if (!steam_parse_state(report, (size_t)length, &state)) return;
+
+    const struct { uint32_t button; int flag; } map[] = {
+        {STEAM_BUTTON_A, A_FLAG}, {STEAM_BUTTON_B, B_FLAG}, {STEAM_BUTTON_X, X_FLAG}, {STEAM_BUTTON_Y, Y_FLAG},
+        {STEAM_BUTTON_LB, LB_FLAG}, {STEAM_BUTTON_RB, RB_FLAG}, {STEAM_BUTTON_LS, LS_CLK_FLAG}, {STEAM_BUTTON_RS, RS_CLK_FLAG},
+        {STEAM_BUTTON_UP, UP_FLAG}, {STEAM_BUTTON_DOWN, DOWN_FLAG}, {STEAM_BUTTON_LEFT, LEFT_FLAG}, {STEAM_BUTTON_RIGHT, RIGHT_FLAG},
+        {STEAM_BUTTON_BACK, BACK_FLAG}, {STEAM_BUTTON_START, PLAY_FLAG}, {STEAM_BUTTON_GUIDE, SPECIAL_FLAG}, {STEAM_BUTTON_QAM, MISC_FLAG},
+        {STEAM_BUTTON_R4, PADDLE1_FLAG}, {STEAM_BUTTON_L4, PADDLE2_FLAG}, {STEAM_BUTTON_R5, PADDLE3_FLAG}, {STEAM_BUTTON_L5, PADDLE4_FLAG},
+        {STEAM_LEFT_PAD_CLICK | STEAM_RIGHT_PAD_CLICK, TOUCHPAD_FLAG},
+    };
+    // Shortcuts are evaluated on every button: the whole report is in place first, and releases go before presses, so no
+    // combination is seen that the controller never reported.
+    uint32_t mapped = 0, pressed = 0;
+    for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++) {
+        mapped |= (uint32_t)map[i].flag;
+        if ((state.buttons & map[i].button) != 0) pressed |= (uint32_t)map[i].flag;
+    }
+    self.controllerShortcutPhysicalButtons = (self.controllerShortcutPhysicalButtons & ~mapped) | pressed;
+    self.controller.lastLeftTrigger = state.left_trigger;
+    self.controller.lastRightTrigger = state.right_trigger;
+    for (int pass = 0; pass < 2; pass++) {
+        for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++) {
+            const BOOL set = (pressed & (uint32_t)map[i].flag) != 0;
+            if (set == (pass == 1)) [self updateButtonFlags:map[i].flag state:set];
+        }
+    }
+    // xbox_stick_shape takes HID's vertical axis, up low; this controller has up high.
+    const xbox_stick_out left = xbox_stick_shape(xbox_axis_unit(state.left_x, INT16_MIN, INT16_MAX),
+        -xbox_axis_unit(state.left_y, INT16_MIN, INT16_MAX), [self xboxStickShapingForRightStick:NO]);
+    const xbox_stick_out right = xbox_stick_shape(xbox_axis_unit(state.right_x, INT16_MIN, INT16_MAX),
+        -xbox_axis_unit(state.right_y, INT16_MIN, INT16_MAX), [self xboxStickShapingForRightStick:YES]);
+    self.controller.lastLeftStickX = left.x;
+    self.controller.lastLeftStickY = left.y;
+    self.controller.lastRightStickX = right.x;
+    self.controller.lastRightStickY = right.y;
+
+    const BOOL first = !pad.reportSeen;
+    [self markHIDGamepadReportSeen];
+    if (first) {
+        [self sendSteamSettings];
+    }
+    const steam_state last = pad.steamState;
+    if (self.controllerDriver == 0) {
+        if (first || steam_gamepad_changed(&state, &last)) [self sendControllerEvent];
+        HIDSendSteamExtras(self, pad, &state);
+    }
+    pad.steamState = state;
 }
 
 static void HIDHandleReport(HIDSupport *self, IOHIDDeviceRef device, IOHIDReportType type, uint32_t reportID, uint8_t *report,
                             CFIndex reportLength) {
     self.hidInputReportCount += 1;
     HIDLogFirstReport(device, reportID, report, reportLength);
+    if (isSteamController(device)) {
+        HIDHandleSteamReport(self, device, report, reportLength);
+        return;
+    }
     if (!isPlayStation(device) && !isNintendo(device)) {
         return;
     };
@@ -2653,6 +2799,7 @@ void myHIDDeviceMatchingCallback(void * _Nullable        context,
     if (isXbox(device)) (void)HIDXboxPadStateFor(device, NO);
     else if (isKingKong(device)) (void)HIDXboxPadStateFor(device, YES);
     (void)[self padSlotForDevice:device];
+    if (isSteamController(device)) [self sendSteamSettings];
     [self rumbleSync];
 }
 
@@ -2674,24 +2821,8 @@ void myHIDDeviceRemovalCallback(void * _Nullable        context,
     self.controller.menuGesture = (ControllerMenuGesture){0};
     // The pad that went away frees its own number and its own virtual pad on the host; the others stay.
     HIDPadSlot *gone = [self takePadSlotForDevice:device];
-    if (gone != nil) self.controller.lastRightStickX = self.controller.lastRightStickY = 0;  // a held stick must not keep moving the pointer
-    if (gone != nil && gone.player >= 0) {
-        const int player = gone.player;
-        if (self.hidPadReleaseHandler != nil) self.hidPadReleaseHandler(player);
-        if (self.controllerDriver == 0 && gone.announced) {
-            PML_INPUT_STREAM_CONTEXT input = HIDInputContext(self);
-            if (HIDValidateInputContext(input, "hid-pad-removed")) {
-                const unsigned mask = [self hidActiveMaskFor:nil];
-                [self traceHIDControllerSend:"removal" player:player mask:(int)mask];
-                HIDDispatchInput(self, input, ^{
-                    LiSendMultiControllerEventCtx(input, player, mask, 0, 0, 0, 0, 0, 0, 0);
-                });
-            }
-        }
-    }
-    BOOL anySpeaking = NO;
-    for (HIDPadSlot *slot in self.padSlots) anySpeaking = anySpeaking || slot.reportSeen;
-    if (!anySpeaking) self.hidGamepadReportSeen = NO;
+    if (gone != nil) [self retirePadSlot:gone];
+    if (gone.family == PAD_FAMILY_STEAM) [self sendSteamSettings];
 }
 
 
@@ -2718,11 +2849,19 @@ void myHIDDeviceRemovalCallback(void * _Nullable        context,
     // send gamepad packets unless HID owns gamepad input.
     if (self.controllerDriver == 0) [self sendControllerEvent];
 }
-- (void)toggleControllerMouseMode { [self setGamepadMouseModeActive:!self.controller.isMouseMode]; }
+- (void)toggleControllerMouseModeForPlayer:(unsigned short)player {
+    for (HIDPadSlot *slot in self.padSlots) {
+        if (slot.player != player) continue;
+        self.menuOwner = slot.controller;
+        [self setGamepadMouseModeActive:!self.controller.isMouseMode];
+        return;
+    }
+}
 
 
 - (void)setGamepadMouseModeActive:(BOOL)active {
     if (self.controller.isMouseMode == active) return;
+    BOOL resumePad = !active && self.mouseOwner != nil;
     PML_INPUT_STREAM_CONTEXT input = HIDInputContext(self);
     int heldMouseButtons = self.controller.lastMouseModeButtonFlags;
     if (input && self.shouldSendInputEvents) {
@@ -2743,6 +2882,9 @@ void myHIDDeviceRemovalCallback(void * _Nullable        context,
                 LiSendMultiControllerEventCtx(input, player.shortValue, activeMask, 0, 0, 0, 0, 0, 0, 0);
         });
     }
+    self.mouseOwner = active ? (self.menuOwner ?: self.currentPad.controller) : nil;
+    Controller *owner = self.mouseOwner;
+    self.mouseStick = NSMakePoint(owner.lastRightStickX, owner.lastRightStickY);
     self.controller.isMouseMode = active;
     self.controller.lastMouseModeButtonFlags = 0;
     if (!active) self.controller.lastButtonFlags |= heldMouseButtons & (A_FLAG | B_FLAG);
@@ -2754,7 +2896,7 @@ void myHIDDeviceRemovalCallback(void * _Nullable        context,
     self.controller.trackpadMouseButton = 0;
     [[NSNotificationCenter defaultCenter] postNotificationName:HIDMouseModeToggledNotification
         object:nil userInfo:@{@"enabled": @(active)}];
-    if (!active && self.controllerDriver == 0) [self sendControllerEvent];
+    if (resumePad && self.controllerDriver == 0) [self sendControllerEvent];
 }
 
 - (void)updateGamepadMenuGesture {
@@ -2792,6 +2934,7 @@ void myHIDDeviceRemovalCallback(void * _Nullable        context,
     uint64_t routing = [self evaluateControllerShortcuts];
     if (ControllerShortcutProtocolMask(ControllerShortcutRouteConsumed(routing)) & flag) set = NO;
     if (flag == PLAY_FLAG) {
+        if (set) self.menuOwner = self.controller;
         self.gamepadMenuPressed = set;
         [self updateGamepadMenuGesture];
         set = set && !self.controller.menuGesture.consumed;
@@ -2799,6 +2942,7 @@ void myHIDDeviceRemovalCallback(void * _Nullable        context,
     
     // Mouse Click Logic
     if (self.controller.isMouseMode) {
+        if (self.controller != self.mouseOwner) return;
         if (flag == A_FLAG) {
             // Left Click
             BOOL wasPressed = (self.controller.lastMouseModeButtonFlags & A_FLAG) != 0;
@@ -2866,7 +3010,60 @@ void myHIDDeviceRemovalCallback(void * _Nullable        context,
             self.hidGamepadReportSeen ? 1 : 0];
 }
 
+// The trackpads and the motion sensors make the host emulate a PlayStation pad, which changes what a game shows. They are
+// announced only when that is the host controller type the user chose.
+- (void)describeSteamPad:(HIDPadSlot *)pad wireType:(unsigned *)wireType buttons:(uint32_t *)buttons capabilities:(uint16_t *)capabilities {
+    *buttons |= PADDLE1_FLAG | PADDLE2_FLAG | PADDLE3_FLAG | PADDLE4_FLAG;
+    const NSInteger type = [SettingsClass controllerVirtualTypeFor:self.host.uuid];
+    pad.steamExtras = type == 2 || type == 3;  // DualShock 4, DualSense
+    if (!pad.steamExtras) return;
+    *wireType = PAD_WIRE_PLAYSTATION;
+    *buttons |= TOUCHPAD_FLAG;
+    *capabilities |= LI_CCAP_TOUCHPAD;
+    if ([SettingsClass controllerMotionModeFor:self.host.uuid] == 2) return;  // off
+    *capabilities |= LI_CCAP_ACCEL | LI_CCAP_GYRO;
+    const float sensitivity = [[SettingsClass dualSenseClientValuesFor:self.host.uuid][@"gyroSensitivity"] floatValue];
+    self.steamGyroSensitivity = sensitivity > 0.0f ? sensitivity : 1.0f;
+}
+
+- (void)setMotionEventState:(unsigned short)controllerNumber motionType:(unsigned char)motionType reportRateHz:(unsigned short)reportRateHz {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        for (HIDPadSlot *slot in self.padSlots) {
+            if (!slot.steamExtras || slot.player != controllerNumber) continue;
+            if (motionType == LI_MOTION_TYPE_GYRO) slot.gyroRateHz = reportRateHz;
+            else if (motionType == LI_MOTION_TYPE_ACCEL) slot.accelRateHz = reportRateHz;
+            Log(LOG_I, @"[controller-hid] host motion request player=%hu type=%u rate=%huHz", controllerNumber, (unsigned)motionType, reportRateHz);
+            [self sendSteamSettings];
+        }
+    });
+}
+
+// The controller left its puck: its interface stays, ready for the next one.
+- (void)resetSteamPad:(HIDPadSlot *)pad {
+    if (!pad.reportSeen) return;
+    [self retirePadSlot:pad];
+    self.controllerShortcutPhysicalButtons = 0;
+    pad.controller.lastButtonFlags = 0;
+    pad.controller.lastLeftTrigger = pad.controller.lastRightTrigger = 0;
+    pad.controller.lastLeftStickX = pad.controller.lastLeftStickY = 0;
+    pad.controller.lastRightStickX = pad.controller.lastRightStickY = 0;
+    if (self.menuOwner == pad.controller) {
+        [self.gamepadMenuTimer invalidate];
+        self.gamepadMenuTimer = nil;
+        self.gamepadMenuPressed = NO;
+        self.menuOwner = nil;
+        pad.controller.menuGesture = (ControllerMenuGesture){0};
+    }
+    pad.announced = pad.reportSeen = pad.steamExtras = pad.gyroMoving = NO;
+    pad.steamState = (steam_state){0};
+    pad.steamTouches = 0;
+    pad.gyroRateHz = pad.accelRateHz = 0;
+}
+
 - (void)setupHidManager {
+    NSNotificationCenter *workspace = NSWorkspace.sharedWorkspace.notificationCenter;
+    for (NSNotificationName name in @[NSWorkspaceWillSleepNotification, NSWorkspaceDidWakeNotification])
+        [workspace addObserver:self selector:@selector(steamPowerChanged:) name:name object:nil];
     // Asked before the open: the open itself requests access on the process's behalf when it was never decided (IOHIDLib.h).
     const IOHIDAccessType listenAccess = IOHIDCheckAccess(kIOHIDRequestTypeListenEvent);
     self.hidManager = IOHIDManagerCreate(kCFAllocatorDefault, kIOHIDOptionsTypeNone);
@@ -2880,6 +3077,11 @@ void myHIDDeviceRemovalCallback(void * _Nullable        context,
                          @{@kIOHIDDeviceUsagePageKey: @(kHIDPage_GenericDesktop), @kIOHIDDeviceUsageKey: @(kHIDUsage_GD_Joystick)},
                          @{@kIOHIDDeviceUsagePageKey: @(kHIDPage_GenericDesktop), @kIOHIDDeviceUsageKey: @(kHIDUsage_GD_GamePad)},
                          @{@kIOHIDDeviceUsagePageKey: @(kHIDPage_GenericDesktop), @kIOHIDDeviceUsageKey: @(kHIDUsage_GD_MultiAxisController)},
+                         // The Steam Controller declares itself as a mouse.
+                         @{@kIOHIDVendorIDKey: @(STEAM_VENDOR_ID), @kIOHIDProductIDKey: @(STEAM_PRODUCT_USB), @kIOHIDDeviceUsagePageKey: @(STEAM_USAGE_PAGE)},
+                         @{@kIOHIDVendorIDKey: @(STEAM_VENDOR_ID), @kIOHIDProductIDKey: @(STEAM_PRODUCT_BLE)},
+                         @{@kIOHIDVendorIDKey: @(STEAM_VENDOR_ID), @kIOHIDProductIDKey: @(STEAM_PRODUCT_PUCK), @kIOHIDDeviceUsagePageKey: @(STEAM_USAGE_PAGE)},
+                         @{@kIOHIDVendorIDKey: @(STEAM_VENDOR_ID), @kIOHIDProductIDKey: @(STEAM_PRODUCT_PUCK_NEREID), @kIOHIDDeviceUsagePageKey: @(STEAM_USAGE_PAGE)},
                          ];
     IOHIDManagerSetDeviceMatchingMultiple(self.hidManager, (__bridge CFArrayRef)matches);
     
@@ -2926,6 +3128,16 @@ void myHIDDeviceRemovalCallback(void * _Nullable        context,
 }
 
 - (void)tearDownHidManagerOnMainThread {
+    NSNotificationCenter *workspace = NSWorkspace.sharedWorkspace.notificationCenter;
+    for (NSNotificationName name in @[NSWorkspaceWillSleepNotification, NSWorkspaceDidWakeNotification])
+        [workspace removeObserver:self name:name object:nil];
+    [self.steamSettingsTimer invalidate];
+    self.steamSettingsTimer = nil;
+    for (HIDPadSlot *slot in self.padSlots) {
+        if (slot.steamRumbleTimer) dispatch_source_cancel(slot.steamRumbleTimer);
+        slot.steamRumbleTimer = nil;
+        slot.steamWrite = nil;
+    }
     [self.gamepadMenuTimer invalidate];
     self.gamepadMenuTimer = nil;
     self.gamepadMenuPressed = NO;
