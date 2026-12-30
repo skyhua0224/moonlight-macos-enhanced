@@ -384,6 +384,25 @@ jobs:
         path: dist/Moonlight-macOS-Enhanced-${{ matrix.variant }}.dmg
         if-no-files-found: error
 
+    - name: Smoke test a separate Release build on loopback
+      if: matrix.variant == 'arm64'
+      timeout-minutes: 20
+      run: |
+        python3 -m venv "$RUNNER_TEMP/smoke-env"
+        python="$RUNNER_TEMP/smoke-env/bin/python"
+        "$python" -m pip install --only-binary=:all: cryptography==51.0.1
+        bash tests/release-smoke/build.sh "$RUNNER_TEMP/smoke-build"
+        binary="$RUNNER_TEMP/smoke-build/Build/Products/Release/MoonlightEnhanced.app/Contents/MacOS/MoonlightEnhanced"
+        "$python" tests/release-smoke/smoke.py "$binary" "$RUNNER_TEMP/smoke.log"
+
+    - name: Retain smoke stages and exit status
+      if: always() && matrix.variant == 'arm64'
+      uses: actions/upload-artifact@v7
+      with:
+        name: macOS-release-smoke
+        path: ${{ runner.temp }}/smoke.log
+        if-no-files-found: warn
+
   build_universal:
     name: Build universal
     needs: build_arch
