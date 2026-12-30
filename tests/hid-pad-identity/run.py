@@ -480,6 +480,7 @@ int main(void) {
             const uint8_t gone[2] = {0x79, 1};
             report(s, gone, 2);
             CHECK(gAssigned == 0 && gStateCount == 2 && gStates[1].buttons == 0 && gStates[1].mask == 0 && !s.hidGamepadReportSeen);
+            CHECK(!s.padSlots.firstObject.physicalButtons && !s.padSlots.firstObject.controller.lastButtonFlags);
             report(s, gone, 2);
             CHECK(gStateCount == 2 && gReleasedCount == 1);
 

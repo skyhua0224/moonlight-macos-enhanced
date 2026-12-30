@@ -3083,6 +3083,18 @@ void myHIDDeviceRemovalCallback(void * _Nullable        context,
 - (void)resetSteamPad:(HIDPadSlot *)pad {
     if (!pad.reportSeen) return;
     [self retirePadSlot:pad];
+    self.controllerShortcutPhysicalButtons = 0;
+    pad.controller.lastButtonFlags = 0;
+    pad.controller.lastLeftTrigger = pad.controller.lastRightTrigger = 0;
+    pad.controller.lastLeftStickX = pad.controller.lastLeftStickY = 0;
+    pad.controller.lastRightStickX = pad.controller.lastRightStickY = 0;
+    if (self.menuOwner == pad.controller) {
+        [self.gamepadMenuTimer invalidate];
+        self.gamepadMenuTimer = nil;
+        self.gamepadMenuPressed = NO;
+        self.menuOwner = nil;
+        pad.controller.menuGesture = (ControllerMenuGesture){0};
+    }
     pad.announced = pad.reportSeen = pad.steamExtras = pad.gyroMoving = NO;
     pad.steamState = (steam_state){0};
     pad.steamTouches = 0;
