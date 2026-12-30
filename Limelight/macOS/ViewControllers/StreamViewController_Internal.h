@@ -641,9 +641,6 @@ static const NSTimeInterval MLStatsOverlayRefreshIntervalSec = 0.5;
 - (BOOL)handleReleaseMouseCaptureKeyShortcutForEvent:(NSEvent *)event route:(NSString *)route;
 - (BOOL)shouldDeferCommandModifierForShortcutHandlingWithEvent:(NSEvent *)event;
 - (void)resolveDeferredCommandModifierWithoutRemoteTapWithReason:(NSString *)reason event:(NSEvent *)event;
-- (void)configureKeyboardRouting;
-- (BOOL)forwardCapturedKeyDown:(NSEvent *)event;
-- (void)forwardDeferredCommandModifierForPointerEvent:(NSEvent *)event reason:(NSString *)reason;
 @end
 @interface StreamViewController (MenuUI) <MLStreamScopedCallbackOwner, NSMenuDelegate>
 - (void)startRemoteDisplayScaleForCurrentSession;
@@ -976,6 +973,9 @@ static const NSTimeInterval MLStatsOverlayRefreshIntervalSec = 0.5;
 @end
 
 @interface StreamViewController (InputExtensions) <NSTextInputClient>
+- (void)configureKeyboardRouting;
+- (BOOL)forwardCapturedKeyDown:(NSEvent *)event;
+- (void)forwardDeferredCommandModifierForPointerEvent:(NSEvent *)event reason:(NSString *)reason;
 - (void)configurePrecisionTouchpadInput;
 // Direct touch (touchscreen Mac, Sidecar iPad): StreamViewController+Touch.m
 - (void)configureDirectTouchInputWithVideoWidth:(int)width height:(int)height stretch:(BOOL)stretch;

@@ -2694,12 +2694,7 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
         return NO;
     }
 
-    // Command already went to the host for a click or scroll: further Command
-    // edges in that hold (the release, or the other Command key) go straight to
-    // HIDSupport, so each recorded press is also released there.
-    if (self.commandModifierHeldForPointer) {
-        return NO;
-    }
+    if (self.commandModifierHeldForPointer) return NO;
 
     BOOL isCommandKeyEvent = (event.keyCode == kVK_Command || event.keyCode == kVK_RightCommand);
     NSEventModifierFlags relevantModifiers = MLRelevantShortcutModifiers(event.modifierFlags);
@@ -2731,41 +2726,6 @@ static inline NSPoint MLClampFreeMousePointToExitEdge(NSPoint point,
     Log(LOG_D, @"[diag] deferred command consumed without standalone Win tap: reason=%@ event=%@",
         reason ?: @"(nil)",
         MLDisconnectEventSummary(event));
-}
-
-- (void)forwardDeferredCommandModifierForPointerEvent:(NSEvent *)event reason:(NSString *)reason {
-    if (!self.deferredCommandModifierPendingForShortcutTranslation) {
-        return;
-    }
-    if ((MLRelevantShortcutModifiers(event.modifierFlags) & NSEventModifierFlagCommand) == 0) {
-        return;
-    }
-    if (!self.hidSupport.shouldSendInputEvents) {
-        // Nothing reaches the host yet (for example the click that captures the
-        // pointer). Keep the deferral for the next pointer event.
-        return;
-    }
-
-    NSEvent *commandEvent = self.deferredCommandModifierEvent;
-    self.deferredCommandModifierPendingForShortcutTranslation = NO;
-    self.deferredCommandModifierForwardedAsHeld = NO;
-    self.deferredCommandModifierEvent = nil;
-    self.deferredCommandModifierDispatchToken += 1;
-    if (commandEvent == nil) {
-        return;
-    }
-
-    Log(LOG_I, @"[diag] deferred command forwarded as held for pointer: reason=%@ event=%@",
-        reason ?: @"(nil)",
-        MLDisconnectEventSummary(event));
-    self.commandModifierHeldForPointer = YES;
-    KeyboardCompatibilityMode mode = [SettingsClass keyboardCompatibilityModeFor:self.app.host.uuid];
-    if (mode == KeyboardCompatibilityModeShortcutTranslation || mode == KeyboardCompatibilityModeHybrid) {
-        [self.hidSupport beginDeferredShortcutTranslationCommandHoldForKeyCode:commandEvent.keyCode];
-    } else {
-        [self.hidSupport flagsChanged:commandEvent];
-        if ([MLDeckActivity reportsWindowsWithHostUUID:self.app.host.uuid]) [self.hidSupport maskPointerWinKey];
-    }
 }
 
 - (BOOL)performKeyboardTranslationLocalAction:(NSString *)action {

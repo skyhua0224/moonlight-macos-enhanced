@@ -12,6 +12,33 @@ static const NSUInteger MLMaxImeCommitLength = 4096;
 
 @implementation StreamViewController (InputExtensions)
 
+- (void)forwardDeferredCommandModifierForPointerEvent:(NSEvent *)event reason:(NSString *)reason {
+    if (!self.deferredCommandModifierPendingForShortcutTranslation) {
+        return;
+    }
+    if ((MLRelevantShortcutModifiers(event.modifierFlags) & NSEventModifierFlagCommand) == 0) {
+        return;
+    }
+    if (!self.hidSupport.shouldSendInputEvents) {
+        // Nothing reaches the host yet (for example the click that captures the
+        // pointer). Keep the deferral for the next pointer event.
+        return;
+    }
+
+    NSEvent *commandEvent = self.deferredCommandModifierEvent;
+    [self resolveDeferredCommandModifierWithoutRemoteTapWithReason:reason event:event];
+    if (commandEvent == nil) return;
+
+    self.commandModifierHeldForPointer = YES;
+    KeyboardCompatibilityMode mode = [SettingsClass keyboardCompatibilityModeFor:self.app.host.uuid];
+    if (mode == KeyboardCompatibilityModeShortcutTranslation || mode == KeyboardCompatibilityModeHybrid) {
+        [self.hidSupport beginDeferredShortcutTranslationCommandHoldForKeyCode:commandEvent.keyCode];
+    } else {
+        [self.hidSupport flagsChanged:commandEvent];
+        if ([MLDeckActivity reportsWindowsWithHostUUID:self.app.host.uuid]) [self.hidSupport maskPointerWinKey];
+    }
+}
+
 - (BOOL)forwardCapturedKeyDown:(NSEvent *)event {
     if (!self.systemShortcutCapture.installed || !self.hidSupport.shouldSendInputEvents) return NO;
     NSEventModifierFlags flags = MLRelevantShortcutModifiers(event.modifierFlags);

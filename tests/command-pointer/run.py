@@ -8,7 +8,7 @@ Win+scroll (switch workspaces) on Linux tiling desktops, and Win+scroll in the W
 
 Runs the production controller methods (flagsChanged:, shouldDeferCommandModifierForShortcutHandlingWithEvent:,
 resolveDeferredCommandModifierWithoutRemoteTapWithReason:event: and forwardDeferredCommandModifierForPointerEvent:
-from StreamViewController+MouseCapture.m) and the production HIDSupport modifier methods (from HIDSupport.m) against
+from StreamViewController+MouseCapture.m and StreamViewController+Input.m) and the production HIDSupport modifier methods (from HIDSupport.m) against
 a recorder that stands in for LiSendKeyboardEventCtx. Needs clang and AppKit (macOS):
 
     python3 tests/command-pointer/run.py
@@ -153,7 +153,7 @@ static BOOL windows;
 - (KeyboardCompatibilityMode)keyboardCompatibilityMode { return self.mode; }
 - (void)noteKeyboardCommandEdgeForEvent:(NSEvent *)event {}
 - (void)releaseAllModifierKeys {}
-- (void)maskPointerWinKey { [packets addObject:@"MASK"]; }
+''' + extract((root / 'Limelight/Input/HIDSupport+Scroll.m').read_text(), '- (void)maskPointerWinKey {') + r'''
 - (void)endDeferredShortcutTranslationCommandHoldForKeyCode:(unsigned short)keyCode {
     [packets addObject:[NSString stringWithFormat:@"END %02X", keyCode]];
 }
@@ -245,7 +245,7 @@ int main(void) { @autoreleasepool {
         [c flagsChanged:flagsEvent(kVK_Command, L)];
         [c forwardDeferredCommandModifierForPointerEvent:click(L) reason:@"left-down"];
         [c resetKeyboardRouting];
-        expect("reset forgets pointer hold", !c.commandModifierHeldForPointer, @[@"DOWN 5B mod=08", @"MASK"]);
+        expect("reset forgets pointer hold", !c.commandModifierHeldForPointer, @[@"DOWN 5B mod=08", @"DOWN E8 mod=08", @"UP   E8 mod=08"]);
         windows = NO;
     }
     for (int mode = KeyboardCompatibilityModeShortcutTranslation; mode <= KeyboardCompatibilityModeHybrid; mode++) {
@@ -255,6 +255,13 @@ int main(void) { @autoreleasepool {
         [c flagsChanged:flagsEvent(kVK_Command, 0)];
         expect("translated click uses Control", !c.commandModifierHeldForPointer,
                @[@"DOWN A2 mod=02", @"UP   A2 mod=00"]);
+        [c flagsChanged:flagsEvent(kVK_Command, L)];
+        [c forwardDeferredCommandModifierForPointerEvent:click(L) reason:@"scroll"];
+        [c flagsChanged:flagsEvent(kVK_RightCommand, LR)];
+        [c flagsChanged:flagsEvent(kVK_Command, R)];
+        [c flagsChanged:flagsEvent(kVK_RightCommand, 0)];
+        expect("translated roll keeps both sides mapped", !c.commandModifierHeldForPointer,
+               @[@"DOWN A2 mod=02", @"DOWN A3 mod=02", @"UP   A2 mod=02", @"UP   A3 mod=00"]);
     }
 
     {

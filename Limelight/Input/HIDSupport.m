@@ -1172,6 +1172,9 @@ static int HIDPadFamilyOfDevice(IOHIDDeviceRef device) {
         : ((event.modifierFlags & modifierFlag) != 0);
     if (pressed) {
         self.keyboardPhysicalModifierSourceMask |= mask;
+        if (self.keyboardDeferredShortcutTranslationCommandMask && modifierFlag == NSEventModifierFlagCommand) {
+            self.keyboardDeferredShortcutTranslationCommandMask |= mask;
+        }
     } else {
         self.keyboardPhysicalModifierSourceMask &= ~mask;
         self.keyboardDeferredShortcutTranslationCommandMask &= ~mask;
@@ -1402,9 +1405,7 @@ static unsigned short HIDPositionalKeyCode(unsigned short macKeyCode) {
     self.keyboardCommandEdgeHeld = (event.modifierFlags & NSEventModifierFlagCommand) != 0;
 }
 
-// A key event can claim Command in its flags with no Command edge behind it: another app posts Command+C to read a
-// selection and sends no modifier key. Such a Command lasts as long as the event, so it is not held on the host past
-// the key up (#144). Platform state cannot tell the two apart, because a posted event updates it too.
+// A posted Command chord with no physical edge ends on key-up (#144).
 - (BOOL)eventCarriesCommandWithoutPhysicalEdge:(NSEvent *)event {
     if ((event.modifierFlags & NSEventModifierFlagCommand) == 0 || self.keyboardCommandEdgeHeld) {
         return NO;
