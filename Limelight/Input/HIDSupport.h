@@ -79,6 +79,7 @@ typedef void (^HIDFreeMouseAbsoluteSyncHandler)(void);
 @property(nonatomic, assign) void *inputContext;
 @property(nonatomic, copy) HIDFreeMouseAbsoluteSyncHandler freeMouseAbsoluteSyncHandler;
 
+- (void)updateFreeMouseVideoSize:(CGSize)size stretch:(BOOL)stretch;
 - (void)updateFreeMouseMapWithGlobalOrigin:(CGPoint)origin size:(NSSize)size flipped:(BOOL)flipped;
 /// Main thread: the map is no longer valid (the pointer is not the stream's: capture released, menu, outside the view).
 - (void)invalidateFreeMouseLivePointerMap;

@@ -118,6 +118,7 @@
 @property (atomic) uint64_t suppressRelativeMouseUntilMs;
 @property (nonatomic, strong) NSObject *freeMousePointerLock;
 @property (atomic) BOOL freeMouseSamplingActive;
+@property (atomic) CGSize freeMouseVideoSize;
 - (MLLivePointerMap *)freeMouseLivePointerMapState;
 - (MLPointerSampling *)freeMouseSamplingState;
 @property (nonatomic) BOOL freeMouseTailScheduled;

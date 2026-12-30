@@ -6,6 +6,7 @@
 //  Copyright © 2017 Moonlight Stream. All rights reserved.
 //
 #import "HIDSupport_Internal.h"
+#import "MLTouchCore.h"
 
 static CGFloat const HIDGCMouseRelativeSpeedDivisor = 2.5;
 
@@ -180,13 +181,9 @@ static BOOL HIDReadGlobalPointerLocation(CGPoint *location) {
     short hostY = 0;
     short referenceWidth = 0;
     short referenceHeight = 0;
-    if (!HIDAbsoluteMousePositionForViewPoint(viewPoint,
-                                              referenceSize,
-                                              clampToBounds,
-                                              &hostX,
-                                              &hostY,
-                                              &referenceWidth,
-                                              &referenceHeight)) {
+    if (![self absoluteMousePayloadForViewPoint:viewPoint referenceSize:referenceSize
+                                      clampToBounds:clampToBounds hostX:&hostX hostY:&hostY
+                                     referenceWidth:&referenceWidth referenceHeight:&referenceHeight]) {
         return;
     }
 
@@ -694,13 +691,9 @@ static CVReturn displayLinkOutputCallback(CVDisplayLinkRef displayLink,
     short hostY = 0;
     short referenceWidth = 0;
     short referenceHeight = 0;
-    if (!HIDAbsoluteMousePositionForViewPoint(viewPoint,
-                                              referenceSize,
-                                              clampToBounds,
-                                              &hostX,
-                                              &hostY,
-                                              &referenceWidth,
-                                              &referenceHeight)) {
+    if (![self absoluteMousePayloadForViewPoint:viewPoint referenceSize:referenceSize
+                                      clampToBounds:clampToBounds hostX:&hostX hostY:&hostY
+                                     referenceWidth:&referenceWidth referenceHeight:&referenceHeight]) {
         return;
     }
 
@@ -751,13 +744,9 @@ static CVReturn displayLinkOutputCallback(CVDisplayLinkRef displayLink,
     short hostY = 0;
     short referenceWidth = 0;
     short referenceHeight = 0;
-    BOOL shouldSendAbsolute = HIDAbsoluteMousePositionForViewPoint(viewPoint,
-                                                                   referenceSize,
-                                                                   clampToBounds,
-                                                                   &hostX,
-                                                                   &hostY,
-                                                                   &referenceWidth,
-                                                                   &referenceHeight);
+    BOOL shouldSendAbsolute = [self absoluteMousePayloadForViewPoint:viewPoint referenceSize:referenceSize
+                                      clampToBounds:clampToBounds hostX:&hostX hostY:&hostY
+                                     referenceWidth:&referenceWidth referenceHeight:&referenceHeight];
     @synchronized (self.freeMousePointerLock) {
         [self invalidatePendingFreeMouseMotion];
         if (pressed) {
@@ -795,6 +784,13 @@ static CVReturn displayLinkOutputCallback(CVDisplayLinkRef displayLink,
     }
 }
 
+- (void)updateFreeMouseVideoSize:(CGSize)size stretch:(BOOL)stretch {
+    @synchronized (self.freeMousePointerLock) {
+        [self invalidatePendingFreeMouseMotion];
+        self.freeMouseVideoSize = stretch ? CGSizeZero : size;
+    }
+}
+
 - (BOOL)absoluteMousePayloadForViewPoint:(NSPoint)viewPoint
                            referenceSize:(NSSize)referenceSize
                            clampToBounds:(BOOL)clampToBounds
@@ -802,6 +798,17 @@ static CVReturn displayLinkOutputCallback(CVDisplayLinkRef displayLink,
                                    hostY:(short *)hostY
                           referenceWidth:(short *)referenceWidth
                          referenceHeight:(short *)referenceHeight {
+    if (self.freeMouseSamplingActive) {
+        CGRect picture = MLTouchVideoRect(referenceSize, self.freeMouseVideoSize, NO);
+        viewPoint.x -= picture.origin.x;
+        viewPoint.y -= picture.origin.y;
+        // Clamp after scaling so the last point spans the full reference range.
+        short y, height;
+        HIDAbsoluteMousePositionForViewPoint(viewPoint, picture.size, NO, hostX, &y, referenceWidth, &height);
+        if (hostY) *hostY = MIN(y, height - 1);
+        if (referenceHeight) *referenceHeight = height;
+        return YES;
+    }
     return HIDAbsoluteMousePositionForViewPoint(viewPoint,
                                                 referenceSize,
                                                 clampToBounds,

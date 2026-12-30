@@ -521,14 +521,14 @@ typedef NS_ENUM(NSInteger, MLTouchDotState) {
 - (void)setVideoWidth:(int)width height:(int)height stretch:(BOOL)stretch {
     _videoSize = CGSizeMake(MAX(width, 0), MAX(height, 0));
     _stretch = stretch;
+    [_hid updateFreeMouseVideoSize:_videoSize stretch:stretch];
 }
-
 - (void)setVideoWidth:(int)width height:(int)height {
     [self setVideoWidth:width height:height stretch:_stretch];
 }
 
 - (void)setStretch:(BOOL)stretch {
-    _stretch = stretch;
+    [self setVideoWidth:(int)_videoSize.width height:(int)_videoSize.height stretch:stretch];
 }
 
 #pragma mark Debug overlay

@@ -39,6 +39,8 @@ def extract(source, signature):
 
 methods = '\n'.join(extract(pointer, s) for s in (
     '- (void)invalidatePendingFreeMouseMotion',
+    '- (void)updateFreeMouseVideoSize:',
+    '- (BOOL)absoluteMousePayloadForViewPoint:',
     '- (void)dispatchPendingCoalescedAbsolutePointerPosition',
     '- (void)sendCoalescedAbsoluteMousePositionForViewPoint:',
     '- (void)sendAbsoluteMousePositionForViewPoint:',
@@ -50,6 +52,7 @@ methods = '\n'.join(extract(pointer, s) for s in (
     '-(void)registerMouseCallbacks:(GCMouse *)mouse',
 ))
 helpers = '\n'.join((
+    extract((root / 'Limelight/Input/MLTouchCore.m').read_text(), 'CGRect MLTouchVideoRect('),
     extract(pointer, 'static BOOL HIDReadGlobalPointerLocation'),
     extract(pointer, 'static NSMapTable<GCMouse *, HIDSupport *> *HIDGCMouseCallbackOwners(void)'),
     extract(internal, 'static inline CGFloat HIDAbsoluteMouseReferencePrecisionScale'),
@@ -125,6 +128,7 @@ static inline PML_INPUT_STREAM_CONTEXT HIDInputContext(id support) { return &fak
 @property (nonatomic) short lastAbsolutePointerReferenceHeight;
 @property (nonatomic) uint64_t lastAbsolutePointerAtMs;
 @property (nonatomic, copy) NSString *lastAbsolutePointerSource;
+@property CGSize freeMouseVideoSize;
 @property uint64_t freeMouseGeneration;
 @property NSObject *freeMousePointerLock;
 @property (atomic) BOOL pendingCoalescedAbsolutePointerValid;
@@ -233,6 +237,26 @@ int main(void) { @autoreleasepool {
         NSString *order = drainSent(hid);
         expect("movement cannot cross buttons or sync",
                [order isEqualToString:@"80,400/800,800 | PRESS   1 | 160,400/800,800 | RELEASE 1 | 240,400/800,800 | 320,400/800,800"], order);
+    }
+    {
+        HIDSupport *hid = [HIDSupport new];
+        hid.freeMouseSamplingActive = YES;
+        [hid updateFreeMouseVideoSize:CGSizeMake(1920, 1080) stretch:NO];
+        NSSize size = NSMakeSize(1600, 1000);
+        [hid sendAbsoluteMousePositionForViewPoint:NSMakePoint(0, 950) referenceSize:size clampToBounds:YES];
+        [hid sendMouseButton:1 pressed:YES syncedToViewPoint:NSMakePoint(1600, 50) referenceSize:size clampToBounds:YES];
+        NSString *order = drainSent(hid);
+        expect("letterbox corners", [order isEqualToString:@"0,0/12800,7200 | 12799,7199/12800,7200 | PRESS   1"], order);
+        size = NSMakeSize(1800, 900);
+        [hid sendMouseButton:1 pressed:NO syncedToViewPoint:NSMakePoint(100, 900) referenceSize:size clampToBounds:YES];
+        [hid sendCoalescedAbsoluteMousePositionForViewPoint:NSMakePoint(1700, 0) referenceSize:size
+                                             clampToBounds:YES sourceTag:@"motion"];
+        order = drainSent(hid);
+        expect("pillarbox corners", [order isEqualToString:@"0,0/12800,7200 | RELEASE 1 | 12799,7199/12800,7200"], order);
+        [hid updateFreeMouseVideoSize:CGSizeMake(1920, 1080) stretch:YES];
+        [hid sendAbsoluteMousePositionForViewPoint:NSMakePoint(100, 900) referenceSize:size clampToBounds:YES];
+        order = drainSent(hid);
+        expect("stretched picture", [order isEqualToString:@"800,0/14400,7200"], order);
     }
     {   // A press is still queued behind a backed-up queue when everything is released.
         HIDSupport *hid = [HIDSupport new];
