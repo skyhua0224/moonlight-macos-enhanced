@@ -407,7 +407,9 @@ static const NSString* HTTPS_PORT = @"47984";
     __block NSHTTPURLResponse* httpAnswer = nil;
     dispatch_semaphore_t requestLock = dispatch_semaphore_create(0);
     
-    Log(LOG_D, @"Making Request: %@", request);
+    // Errors and responses can include the entire pairing URL.
+    BOOL pairing = [request.request.URL.path isEqualToString:@"/pair"];
+    if (!pairing) Log(LOG_D, @"Making Request: %@", request);
     __weak typeof(self) weakSelf = self;
     NSURLSessionDataTask* task = nil;
     // The task is made under the same lock abandonRequests takes before it invalidates the session: a task made on an
@@ -422,17 +424,17 @@ static const NSString* HTTPS_PORT = @"47984";
                 typeof(self) strongSelf = weakSelf;
         
                 if (error != NULL) {
-                    Log(LOG_D, @"Connection error: %@", error);
+                    if (!pairing) Log(LOG_D, @"Connection error: %@", error);
                     requestError = error;
                 }
                 else {
-                    Log(LOG_D, @"Received response: %@", response);
+                    if (!pairing) Log(LOG_D, @"Received response: %@", response);
                     if ([response isKindOfClass:[NSHTTPURLResponse class]]) {
                         httpAnswer = (NSHTTPURLResponse *)response;
                     }
 
                     if (data != NULL) {
-                        Log(LOG_D, @"\n\nReceived data: %@\n\n", [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]);
+                        if (!pairing) Log(LOG_D, @"\n\nReceived data: %@\n\n", [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]);
                         [respData appendData:data];
                         if ([[NSString alloc] initWithData:respData encoding:NSUTF8StringEncoding] != nil) {
                             requestResp = [HttpManager fixXmlVersion:respData];
@@ -529,9 +531,9 @@ static const NSString* HTTPS_PORT = @"47984";
     if (waitResult != 0) {
         if (quietEnded) {
             _endedForQuiet = YES;
-            Log(LOG_D, @"Background transfer stopped, a connection is starting: %@", request.request.URL);
+            Log(LOG_D, @"Background transfer stopped, a connection is starting: %@", request.request.URL.path);
         } else {
-            Log(LOG_E, @"Request timed out waiting for completion handler: %@", request.request.URL);
+            Log(LOG_E, @"Request timed out waiting for completion handler: %@", request.request.URL.path);
         }
         [urlSession invalidateAndCancel];
         // Cancelling makes the completion handler run, on another thread, and it writes
