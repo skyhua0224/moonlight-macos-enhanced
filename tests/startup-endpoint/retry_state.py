@@ -37,12 +37,20 @@ program = r'''
 @implementation Delegate
 - (void)appDidQuit:(id)app {}
 @end
+static NSString *failure;
+@interface StreamFailureNotice : NSObject
+@end
+@implementation StreamFailureNotice
++ (void)showWithTitle:(NSString *)title message:(NSString *)message buttonTitle:(NSString *)button {
+ assert(!failure); failure=message;
+}
+@end
 @interface Stream : NSObject
 @property HID *hidSupport;
 @property Delegate *delegate;
 @property id app;
 @property BOOL reconnectInProgress,stopStreamInProgress;
-@property int errors,hiddenReconnects,retries,closes;
+@property int stops,hiddenReconnects,retries,closes;
 - (void)closeWindowFromMainQueueWithMessage:(NSString *)message;
 - (void)handleTimeoutReconnect:(id)sender;
 @end
@@ -51,33 +59,32 @@ program = r'''
 - (void)uncaptureMouseWithCode:(NSString *)code reason:(NSString *)reason {}
 - (void)hideReconnectOverlay { self.hiddenReconnects++; }
 - (void)hideConnectionTimeoutOverlay {}
-- (void)showErrorOverlayWithTitle:(NSString *)title message:(NSString *)message canWait:(BOOL)wait { self.errors++; }
+- (void)beginStopStreamIfNeededWithReason:(NSString *)reason {
+ assert([reason isEqual:@"start-failed"]); self.stops++; self.stopStreamInProgress=YES;
+}
 - (void)requestSafeCloseOfStreamWindow { self.closes++; }
 - (void)attemptReconnectWithReason:(NSString *)reason { self.retries++; self.reconnectInProgress=YES; }
 ''' + method(window, '- (void)closeWindowFromMainQueueWithMessage:') + '\n' + method(diag, '- (void)handleTimeoutReconnect:') + r'''
 @end
-static void waitFor(Stream *s,int errors,int closes) {
+static void waitForClose(Stream *s) {
  NSDate *deadline=[NSDate dateWithTimeIntervalSinceNow:1];
- while ((s.errors<errors || s.closes<closes) && deadline.timeIntervalSinceNow>0) {
+ while (!s.closes && deadline.timeIntervalSinceNow>0) {
   [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.001]];
  }
- assert(s.errors==errors && s.closes==closes);
+ assert(s.closes==1);
 }
 int main(void) { @autoreleasepool {
  Stream *s=[Stream new];s.hidSupport=[HID new];s.delegate=[Delegate new];
- s.reconnectInProgress=YES;
- [s closeWindowFromMainQueueWithMessage:@"Request timed out"];waitFor(s,1,0);
- assert(!s.reconnectInProgress && s.hiddenReconnects==1);
  [s handleTimeoutReconnect:nil];assert(s.retries==1 && s.reconnectInProgress);
- [s closeWindowFromMainQueueWithMessage:@"Another failure"];waitFor(s,2,0);
- [s handleTimeoutReconnect:nil];assert(s.retries==2 && s.reconnectInProgress);
- // Existing guards still prevent duplicate retries or a retry during shutdown.
- [s handleTimeoutReconnect:nil];assert(s.retries==2);
- s.reconnectInProgress=NO;s.stopStreamInProgress=YES;
- [s handleTimeoutReconnect:nil];assert(s.retries==2);
- s.stopStreamInProgress=NO;
- [s closeWindowFromMainQueueWithMessage:nil];waitFor(s,2,1);
- puts("PASS: failed reconnect clears busy state and allows another retry");
+ [s handleTimeoutReconnect:nil];assert(s.retries==1);
+ [s closeWindowFromMainQueueWithMessage:@"Request timed out"];waitForClose(s);
+ assert(!s.reconnectInProgress && s.hiddenReconnects==1 && s.stops==1);
+ assert([failure isEqual:@"Request timed out"]);
+ [s handleTimeoutReconnect:nil];assert(s.retries==1);
+ failure=nil;s=[Stream new];
+ [s closeWindowFromMainQueueWithMessage:nil];waitForClose(s);
+ assert(!failure && !s.stops);
+ puts("PASS: failed reconnect reports the reason, stops and closes");
  puts("PASS: duplicate/shutdown retry guards and normal window close are preserved");
 } }
 '''

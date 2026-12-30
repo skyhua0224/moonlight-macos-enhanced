@@ -8,7 +8,7 @@ source = (root/'Limelight/macOS/ViewControllers/StreamViewController.m').read_te
 
 
 def cleanup(signature):
-    method = source[source.index(signature):]
+    method = source[source.rindex(signature):].split('\n}', 1)[0]
     start = method.index('    StreamManager *failedStreamManager = self.streamMan;')
     end = method.index('\n    }\n', start) + len('\n    }')
     return method[start:end]
