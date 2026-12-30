@@ -992,9 +992,13 @@ static int HIDPadFamilyOfDevice(IOHIDDeviceRef device) {
 - (void)retirePadSlot:(HIDPadSlot *)gone {
     if (gone.steamRumbleTimer) dispatch_source_cancel(gone.steamRumbleTimer);
     gone.steamRumbleTimer = nil;
-    self.controller.lastRightStickX = self.controller.lastRightStickY = 0;  // a held stick must not keep moving the pointer
+    if (self.mouseOwner == gone.controller) {
+        self.mouseOwner = nil;
+        [self setGamepadMouseModeActive:NO];
+    }
     if (gone.player >= 0) {
         const int player = gone.player;
+        gone.player = -1;
         if (self.hidPadReleaseHandler != nil) self.hidPadReleaseHandler(player);
         if (self.controllerDriver == 0 && gone.announced) {
             PML_INPUT_STREAM_CONTEXT input = HIDInputContext(self);
@@ -2848,7 +2852,6 @@ void myHIDDeviceRemovalCallback(void * _Nullable        context,
     self.controller.menuGesture = (ControllerMenuGesture){0};
     // The pad that went away frees its own number and its own virtual pad on the host; the others stay.
     HIDPadSlot *gone = [self takePadSlotForDevice:device];
-    if (gone && self.mouseOwner == gone.controller) [self setGamepadMouseModeActive:NO];
     if (gone != nil) [self retirePadSlot:gone];
 }
 
@@ -2888,6 +2891,7 @@ void myHIDDeviceRemovalCallback(void * _Nullable        context,
 
 - (void)setGamepadMouseModeActive:(BOOL)active {
     if (self.controller.isMouseMode == active) return;
+    BOOL resumePad = !active && self.mouseOwner != nil;
     PML_INPUT_STREAM_CONTEXT input = HIDInputContext(self);
     int heldMouseButtons = self.controller.lastMouseModeButtonFlags;
     if (input && self.shouldSendInputEvents) {
@@ -2922,7 +2926,7 @@ void myHIDDeviceRemovalCallback(void * _Nullable        context,
     self.controller.trackpadMouseButton = 0;
     [[NSNotificationCenter defaultCenter] postNotificationName:HIDMouseModeToggledNotification
         object:nil userInfo:@{@"enabled": @(active)}];
-    if (!active && self.controllerDriver == 0) [self sendControllerEvent];
+    if (resumePad && self.controllerDriver == 0) [self sendControllerEvent];
 }
 
 - (void)updateGamepadMenuGesture {
@@ -3079,7 +3083,6 @@ void myHIDDeviceRemovalCallback(void * _Nullable        context,
 - (void)resetSteamPad:(HIDPadSlot *)pad {
     if (!pad.reportSeen) return;
     [self retirePadSlot:pad];
-    pad.player = -1;
     pad.announced = pad.reportSeen = pad.steamExtras = pad.gyroMoving = NO;
     pad.steamState = (steam_state){0};
     pad.steamTouches = 0;

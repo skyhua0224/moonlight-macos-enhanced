@@ -452,7 +452,10 @@ int main(void) {
         }
         press(s, &seriesB, 2, 0);
         CHECK(s.mouseStick.x == 32767);
+        before = gStateCount;
         myHIDDeviceRemovalCallback((__bridge void *)s, 0, NULL, (IOHIDDeviceRef)&seriesA);
+        State removal = {0, 2, 0, 0, 0, 0, 0, 0, 0};
+        CHECK(gStateCount == before + 1 && memcmp(&gStates[before], &removal, sizeof(removal)) == 0);
         CHECK(s.mouseStick.x == 0);
 
         printf("Steam Controller, host type Automatic, then DualShock 4, through a puck:\n");
