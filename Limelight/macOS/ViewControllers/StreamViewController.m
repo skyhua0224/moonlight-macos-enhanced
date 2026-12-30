@@ -2501,7 +2501,7 @@ highFreqMotor:(unsigned short)highFreqMotor {
             if ([self controllerSupportOwnsPlayer:controllerNumber]) {
                 [self.controllerSupport rumble:controllerNumber lowFreqMotor:lowFreqMotor highFreqMotor:highFreqMotor];
             } else {
-                [self.hidSupport rumbleLowFreqMotor:lowFreqMotor highFreqMotor:highFreqMotor];
+                [self.hidSupport rumbleForPlayer:controllerNumber low:lowFreqMotor high:highFreqMotor];
             }
         }
     }
@@ -2567,7 +2567,7 @@ highFreqMotor:(unsigned short)highFreqMotor {
 - (void)controllerRumbleFallback:(unsigned short)number low:(unsigned short)low high:(unsigned short)high {
     // Legacy HID backend is single-device. Never misroute another player's output.
     if (number == 0 && self.hidSupport.shouldSendInputEvents) {
-        [self.hidSupport rumbleLowFreqMotor:low highFreqMotor:high];
+        [self.hidSupport rumbleForPlayer:number low:low high:high];
     }
 }
 

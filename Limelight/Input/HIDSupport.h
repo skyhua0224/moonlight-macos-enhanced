@@ -205,6 +205,7 @@ typedef void (^HIDFreeMouseAbsoluteSyncHandler)(void);
 @interface HIDSupport (RumbleOutput)
 - (void)submitAuthoredRumbleLow:(unsigned short)low high:(unsigned short)high
                      sequence:(uint32_t)sequence discontinuity:(BOOL)discontinuity;
+- (void)rumbleForPlayer:(unsigned short)player low:(UInt16)low high:(UInt16)high;
 - (void)rumbleLowFreqMotor:(unsigned short)lowFreqMotor
              highFreqMotor:(unsigned short)highFreqMotor;
 @end

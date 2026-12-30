@@ -44,6 +44,8 @@
 // Steam Controller only.
 @property (nonatomic) BOOL steamExtras;      // announced with a touchpad, and motion when it is on
 @property (nonatomic) steam_state steamState;
+@property (nonatomic, strong, nullable) dispatch_source_t steamRumbleTimer;
+@property (atomic) uint32_t steamMotors;
 @property (nonatomic) unsigned steamTouches; // bit 0 left trackpad, bit 1 right one: contacts the host holds
 @property (nonatomic) unsigned short gyroRateHz;
 @property (nonatomic) unsigned short accelRateHz;
@@ -69,7 +71,6 @@
 @property (nonatomic, strong, nullable) NSTimer *steamSettingsTimer;
 @property (nonatomic, strong, nullable) dispatch_queue_t steamSettingsQueue;
 @property (nonatomic) float steamGyroSensitivity;
-@property (atomic, strong, nullable) id steamRumbleDevice;  // the interface of the Steam Controller that last connected
 @property (atomic, strong) Controller *controller;
 @property (atomic) NSPoint mouseStick;
 @property (nonatomic, weak) Controller *mouseOwner;

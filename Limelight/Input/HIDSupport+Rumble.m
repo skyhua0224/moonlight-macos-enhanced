@@ -6,6 +6,7 @@
 //  Copyright © 2017 Moonlight Stream. All rights reserved.
 //
 #import "HIDSupport_Internal.h"
+#import "PadIdentity.h"
 
 static UInt32 crc32_for_byte(UInt32 r) {
     int i;
@@ -62,19 +63,55 @@ SwitchCommonOutputPacket_t switchRumblePacket;
     }
 }
 
+- (void)rumbleSteamPad:(HIDPadSlot *)slot low:(UInt16)low high:(UInt16)high {
+    slot.steamMotors = ((uint32_t)low << 16) | high;
+    if (slot.steamRumbleTimer && (low || high)) return;
+    if (slot.steamRumbleTimer) dispatch_source_cancel(slot.steamRumbleTimer);
+    slot.steamRumbleTimer = nil;
+    id device = (__bridge id)(IOHIDDeviceRef)slot.device;
+    __weak HIDPadSlot *weakSlot = slot;
+    void (^write)(void) = ^{
+        const uint32_t motors = (low || high) ? weakSlot.steamMotors : 0;
+        UInt8 report[STEAM_RUMBLE_REPORT_LENGTH];
+        steam_build_rumble(report, motors >> 16, motors & 0xffff);
+        IOHIDDeviceSetReport((__bridge IOHIDDeviceRef)device, kIOHIDReportTypeOutput, report[0], report, sizeof(report));
+    };
+    if (!low && !high) {
+        dispatch_async(self.enableVibrationQueue, write);
+        return;
+    }
+    dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, self.enableVibrationQueue);
+    slot.steamRumbleTimer = timer;
+    dispatch_source_set_event_handler(timer, write);
+    dispatch_source_set_timer(timer, DISPATCH_TIME_NOW, STEAM_RUMBLE_RESEND_US * NSEC_PER_USEC, NSEC_PER_MSEC);
+    dispatch_resume(timer);
+}
+
+- (void)routeRumbleForPlayer:(unsigned short)player low:(UInt16)low high:(UInt16)high {
+    if ((low || high) && !self.shouldSendInputEvents) return;
+    for (HIDPadSlot *slot in self.padSlots) {
+        if (slot.player != player || !slot.announced) continue;
+        if (slot.family == PAD_FAMILY_STEAM) [self rumbleSteamPad:slot low:low high:high];
+        else [self rumbleLowFreqMotor:low highFreqMotor:high];
+        return;
+    }
+}
+
+- (void)rumbleForPlayer:(unsigned short)player low:(UInt16)low high:(UInt16)high {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!self.closeRumble) [self routeRumbleForPlayer:player low:low high:high];
+    });
+}
+
 - (void)runRumbleLoop {
-    BOOL steamRumbling = NO;
     while (YES) {
-        // wait for signal; a Steam Controller that is rumbling needs its report again before the motors stop
-        dispatch_semaphore_wait(self.rumbleSemaphore, steamRumbling ? dispatch_time(DISPATCH_TIME_NOW, STEAM_RUMBLE_RESEND_US * NSEC_PER_USEC) : DISPATCH_TIME_FOREVER);
-        steamRumbling = NO;
+        dispatch_semaphore_wait(self.rumbleSemaphore, DISPATCH_TIME_FOREVER);
         
         if (self.closeRumble) {
             break;
         }
         
-        id steamDevice = self.steamRumbleDevice;
-        IOHIDDeviceRef device = steamDevice != nil ? (__bridge IOHIDDeviceRef)steamDevice : [self getFirstDevice];
+        IOHIDDeviceRef device = [self getFirstDevice];
         if (device == nil) {
             continue;
         }
@@ -99,18 +136,6 @@ SwitchCommonOutputPacket_t switchRumblePacket;
                 IOHIDDeviceSetReport(device, kIOHIDReportTypeOutput, rumble_packet[0], rumble_packet, sizeof(rumble_packet));
                 usleep(30000);
             }
-        } else if (isSteamController(device)) {
-            // Updates that queued up while the last report went out become one, with the latest values.
-            while (dispatch_semaphore_wait(self.rumbleSemaphore, DISPATCH_TIME_NOW) == 0) {}
-            if (self.closeRumble) {
-                break;
-            }
-            lowFreqMotor = self.nextLowFreqMotor;
-            highFreqMotor = self.nextHighFreqMotor;
-            UInt8 rumble[STEAM_RUMBLE_REPORT_LENGTH];
-            steam_build_rumble(rumble, lowFreqMotor, highFreqMotor);
-            IOHIDDeviceSetReport(device, kIOHIDReportTypeOutput, rumble[0], rumble, sizeof(rumble));
-            steamRumbling = lowFreqMotor != 0 || highFreqMotor != 0;
         } else if (isPS4(device)) {
             UInt8 reportData[64];
             int size;
@@ -191,7 +216,7 @@ SwitchCommonOutputPacket_t switchRumblePacket;
     for (NSObject *device in devices) {
         IOHIDDeviceRef hidDevice = (__bridge IOHIDDeviceRef)device;
         UInt16 productId = usbIdFromDevice(hidDevice, @kIOHIDProductIDKey);
-        if (productId != 0x028E) {
+        if (productId != 0x028E && !isSteamController(hidDevice)) {
             return hidDevice;
         }
     }
@@ -414,7 +439,7 @@ SwitchCommonOutputPacket_t switchRumblePacket;
             support.authoredRumbleDeliveryScheduled = NO;
         }
         if (!support.shouldSendInputEvents) low = high = 0;
-        [support rumbleLowFreqMotor:low highFreqMotor:high];
+        [support routeRumbleForPlayer:0 low:low high:high];
         if (support.authoredRumbleTimer == nil && (low || high)) {
             support.authoredRumbleTimer = [NSTimer timerWithTimeInterval:0.05 repeats:YES block:^(NSTimer *timer) {
                 HIDSupport *current = weakSelf;
@@ -425,7 +450,7 @@ SwitchCommonOutputPacket_t switchRumblePacket;
                         NSProcessInfo.processInfo.systemUptime - current.authoredRumbleUpdatedAt >= 0.25;
                 }
                 if (expired) {
-                    [current rumbleLowFreqMotor:0 highFreqMotor:0];
+                    [current routeRumbleForPlayer:0 low:0 high:0];
                     [timer invalidate];
                     current.authoredRumbleTimer = nil;
                 }

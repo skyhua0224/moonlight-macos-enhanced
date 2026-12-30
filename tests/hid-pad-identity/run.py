@@ -50,6 +50,8 @@ region = region.replace("IOHIDElementGetLogicalMin(element)", "fakeMin(element)"
 region = region.replace("CFAbsoluteTimeGetCurrent()", "gNow")
 
 methods = []
+rumble = (root / 'Limelight/Input/HIDSupport+Rumble.m').read_text()
+methods.append(extract_block(rumble, '- (void)routeRumbleForPlayer:'))
 for signature in ("- (void)markHIDGamepadReportSeen", "- (HIDPadSlot *)padSlotForDevice:", "- (HIDPadSlot *)takePadSlotForDevice:",
                   "- (void)runWithPadSlot:", "- (BOOL)assignPlayerForPad:", "- (unsigned)hidActiveMaskFor:", "- (void)sendControllerEvent {",
                   "- (void)setGamepadMouseModeActive:", "- (void)retirePadSlot:", "- (void)resetSteamPad:", "- (void)describeSteamPad:"):
@@ -65,9 +67,6 @@ value_cb = value_cb.replace("IOHIDElementGetUsage(elem)", "fakeUsage(elem)").rep
 removal_cb = extract_block(hid, "void myHIDDeviceRemovalCallback(")
 steam_fns = extract_block(hid, "static void HIDSendSteamExtras(") + "\n" + extract_block(hid, "static void HIDHandleSteamReport(")
 steam_fns = steam_fns.replace("CFAbsoluteTimeGetCurrent()", "gNow")
-# The fake device is a C struct: it cannot be kept as an object.
-steam_fns = steam_fns.replace("(__bridge id)device", "nil")
-removal_cb = removal_cb.replace("self.steamRumbleDevice == (__bridge id)device", "NO")
 
 harness = r'''
 #import <Foundation/Foundation.h>
@@ -220,6 +219,7 @@ static unsigned gButtonUnion, gPhysicalUnion;
 // Steam Controller only.
 @property (nonatomic) BOOL steamExtras;      // announced with a touchpad, and motion when it is on
 @property (nonatomic) steam_state steamState;
+@property (nonatomic, strong) dispatch_source_t steamRumbleTimer;
 @property (nonatomic) unsigned steamTouches; // bit 0 left trackpad, bit 1 right one: contacts the host holds
 @property (nonatomic) unsigned short gyroRateHz;
 @property (nonatomic) unsigned short accelRateHz;
@@ -251,7 +251,9 @@ static unsigned gButtonUnion, gPhysicalUnion;
 @property (nonatomic) BOOL gamepadMenuPressed;
 @property (nonatomic, strong) FakeHost *host;
 @property (nonatomic) float steamGyroSensitivity;
-@property (atomic, strong) id steamRumbleDevice;
+@property (nonatomic) int legacyWrites;
+@property (nonatomic) HIDPadSlot *rumbleTarget;
+- (void)routeRumbleForPlayer:(unsigned short)player low:(UInt16)low high:(UInt16)high;
 - (void)sendSteamSettings;
 - (void)retirePadSlot:(HIDPadSlot *)gone;
 - (void)resetSteamPad:(HIDPadSlot *)pad;
@@ -271,6 +273,8 @@ static unsigned gButtonUnion, gPhysicalUnion;
 @end
 
 @implementation HIDSupport
+- (void)rumbleLowFreqMotor:(UInt16)low highFreqMotor:(UInt16)high { (void)low; (void)high; self.legacyWrites++; }
+- (void)rumbleSteamPad:(HIDPadSlot *)slot low:(UInt16)low high:(UInt16)high { (void)low; (void)high; self.rumbleTarget = slot; }
 - (void)sendSteamSettings {}
 - (uint64_t)evaluateControllerShortcuts { return 0; }
 - (void)traceHIDControllerSend:(const char *)kind player:(int)player mask:(int)mask { (void)kind; (void)player; (void)mask; }
@@ -496,6 +500,16 @@ int main(void) {
             report(s, state, sizeof(state));
             CHECK(gMotionCount == 3 && gMotions[2].z == 0.0f);                    // a pause stops the rotation, once
             CHECK(gTouchCount == 2 && gTouches[1].event == LI_TOUCH_EVENT_UP);
+            s.shouldSendInputEvents = YES;
+            press(s, &seriesA, 1, 1);
+            [s routeRumbleForPlayer:1 low:1 high:2];
+            CHECK(s.legacyWrites == 1 && !s.rumbleTarget);
+            [s routeRumbleForPlayer:0 low:3 high:4];
+            CHECK(s.legacyWrites == 1 && s.rumbleTarget == slot);
+            s.rumbleTarget = nil;
+            report(s, gone, 2);
+            [s routeRumbleForPlayer:0 low:5 high:6];
+            CHECK(s.legacyWrites == 1 && !s.rumbleTarget);
         }
 
         printf("Two Steam Controllers, and a report that swaps buttons:\n");

@@ -453,6 +453,9 @@ static short HIDVirtualKeyForTypedCharacter(UniChar character) {
             }
         }
         [self rumbleLowFreqMotor:0 highFreqMotor:0];
+        for (HIDPadSlot *slot in self.padSlots) {
+            if (slot.steamRumbleTimer) [self rumbleForPlayer:slot.player low:0 high:0];
+        }
         ControllerMenuGesture gesture = self.controller.menuGesture;
         ControllerMenuGestureInterrupt(&gesture, self.gamepadMenuPressed);
         self.controller.menuGesture = gesture;
@@ -987,6 +990,8 @@ static int HIDPadFamilyOfDevice(IOHIDDeviceRef device) {
 
 // A pad that is gone: it frees its number, and the host drops its virtual pad.
 - (void)retirePadSlot:(HIDPadSlot *)gone {
+    if (gone.steamRumbleTimer) dispatch_source_cancel(gone.steamRumbleTimer);
+    gone.steamRumbleTimer = nil;
     self.controller.lastRightStickX = self.controller.lastRightStickY = 0;  // a held stick must not keep moving the pointer
     if (gone.player >= 0) {
         const int player = gone.player;
@@ -2573,7 +2578,6 @@ static void HIDHandleSteamReport(HIDSupport *self, IOHIDDeviceRef device, const 
     const BOOL first = !pad.reportSeen;
     [self markHIDGamepadReportSeen];
     if (first) {
-        self.steamRumbleDevice = (__bridge id)device;
         [self sendSteamSettings];
     }
     const steam_state last = pad.steamState;
@@ -2845,7 +2849,6 @@ void myHIDDeviceRemovalCallback(void * _Nullable        context,
     // The pad that went away frees its own number and its own virtual pad on the host; the others stay.
     HIDPadSlot *gone = [self takePadSlotForDevice:device];
     if (gone && self.mouseOwner == gone.controller) [self setGamepadMouseModeActive:NO];
-    if (self.steamRumbleDevice == (__bridge id)device) self.steamRumbleDevice = nil;
     if (gone != nil) [self retirePadSlot:gone];
 }
 
@@ -3076,7 +3079,6 @@ void myHIDDeviceRemovalCallback(void * _Nullable        context,
 - (void)resetSteamPad:(HIDPadSlot *)pad {
     if (!pad.reportSeen) return;
     [self retirePadSlot:pad];
-    if ((uintptr_t)(__bridge void *)self.steamRumbleDevice == pad.device) self.steamRumbleDevice = nil;
     pad.player = -1;
     pad.announced = pad.reportSeen = pad.steamExtras = pad.gyroMoving = NO;
     pad.steamState = (steam_state){0};
@@ -3172,7 +3174,10 @@ void myHIDDeviceRemovalCallback(void * _Nullable        context,
 - (void)tearDownHidManagerOnMainThread {
     [self.steamSettingsTimer invalidate];
     self.steamSettingsTimer = nil;
-    self.steamRumbleDevice = nil;
+    for (HIDPadSlot *slot in self.padSlots) {
+        if (slot.steamRumbleTimer) dispatch_source_cancel(slot.steamRumbleTimer);
+        slot.steamRumbleTimer = nil;
+    }
     [self.gamepadMenuTimer invalidate];
     self.gamepadMenuTimer = nil;
     self.gamepadMenuPressed = NO;
