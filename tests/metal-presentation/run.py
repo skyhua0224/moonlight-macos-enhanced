@@ -10,6 +10,7 @@ first = s.index('if (!self.startupStatusShown) {')
 block = s[first:s.index('\n    }', first)]
 assert 'self.startupStatusShown = YES;' in block and 'statusText = @"Starting"' in block
 assert s.count('statusText = @"Starting"') == 1 and s.count('self.startupStatusShown =') == 1
+s = (controllers / 'MLStreamStartup.inc').read_text()
 finish = s.split('- (void)finishWaitingForFirstRenderedFrameVia:', 1)[1].split('\n}', 1)[0]
 for action in ('waitingForFirstRenderedFrame = NO', 'statusText = nil',
                'bringStreamControlsToFront', 'requestStreamMenuEntrypointsVisibilityUpdate'):
@@ -20,6 +21,7 @@ assert 'activeStreamGeneration != generation' in poll and 'statusText = nil' not
 assert 'canDismissMetalStartupOverlay' in poll and 'finishWaitingForFirstRenderedFrameVia:' in poll
 print('PASS: one startup cover, common completion and stale poll guard')
 with tempfile.TemporaryDirectory() as tmp:
+    print('Compiling clock.c with clang -std=c11')
     exe = Path(tmp) / 'clock'
     subprocess.run(['clang', '-std=c11', '-Wall', '-Werror', '-I', root / 'Stream',
                     Path(__file__).with_name('clock.c'), '-o', exe], check=True)

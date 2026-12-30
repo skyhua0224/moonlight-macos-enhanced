@@ -13,6 +13,8 @@
 #include <stdatomic.h>
 #import "RendererLayerContainer.h"
 #import "MLSDRColorSpace.h"
+#import "MLPresentationClock.h"
+#import "MLDrawableTiming.h"
 #import "MLFpsMeter.h"
 #import "MLAV1SoftwareDecoder.h"
 
@@ -71,7 +73,7 @@ typedef struct MLDecodeFrameContext MLDecodeFrameContext;
                             enqueueTimeMs:(uint64_t)enqueueTimeMs;
 - (void)recordRenderedFrameSampleAtTimeMs:(uint64_t)renderSampleNowMs
                             enqueueTimeMs:(uint64_t)enqueueTimeMs
-                 presentationTimeSeconds:(double)presentationTimeSeconds;
+                 presentationTimeSeconds:(double)presentationTimeSeconds estimated:(BOOL)estimated;
 - (NSUInteger)desiredEnhancedDrawableDepth;
 - (void)teardownFrameInterpolationProcessor;
 - (BOOL)ensureFrameInterpolationOutputPoolForConfiguration:(VTLowLatencyFrameInterpolationConfiguration *)configuration
@@ -1513,8 +1515,7 @@ static BOOL MLGetSharedMetalPipelines(MTLPixelFormat pixelFormat,
     uint64_t _rendererStartTimeMs;
     uint64_t _enhancedStartupPacingUntilMs;
     NSUInteger _enhancedStartupPresentedFrameCount;
-    NSUInteger _metalStartupGeneration;
-    uint64_t _firstMetalCompletionMs;
+    MLPresentationClock _clock;
     BOOL _didLogEnhancedStartupPacing;
     NSUInteger _metalInflightLimit;
     uint64_t _lastDrawableUnavailableLogMs;
@@ -1600,15 +1601,15 @@ static BOOL MLGetSharedMetalPipelines(MTLPixelFormat pixelFormat,
     // report a zero presentedTime even when video is visible.
     const uint64_t graceMs = 500;
     @synchronized (self) {
-        return _activeRendererMode == MLActiveVideoRendererModeEnhanced &&
-            _firstMetalCompletionMs != 0 && LiGetMillis() >= _firstMetalCompletionMs + graceMs;
+        return !_presentationSuspended && _activeRendererMode == MLActiveVideoRendererModeEnhanced &&
+            _clock.firstCompletionMs != 0 && LiGetMillis() >= _clock.firstCompletionMs + graceMs;
     }
 }
 
 - (BOOL)hasPresentedVideo
 {
     if (_activeRendererMode == MLActiveVideoRendererModeEnhanced) {
-        return _videoStats.renderedFrames > 0;
+        @synchronized (self) { return _firstFramePresentedMs != 0; }
     }
     return [self displayLayerReadyForDisplay] &&
         [self sampleBufferRenderingStatus] != AVQueuedSampleBufferRenderingStatusFailed;
@@ -2027,13 +2028,20 @@ static CGDirectDisplayID getDisplayID(NSScreen* screen)
                             enqueueTimeMs:(uint64_t)enqueueTimeMs
 {
     [self recordRenderedFrameSampleAtTimeMs:renderSampleNowMs enqueueTimeMs:enqueueTimeMs
-                     presentationTimeSeconds:CACurrentMediaTime()];
+                     presentationTimeSeconds:CACurrentMediaTime() estimated:NO];
+}
+
+- (void)resetDisplayTiming {
+    @synchronized (self) { MLResetPresentationClock(&_clock); }
 }
 
 - (void)setPresentationSuspended:(BOOL)suspended {
     @synchronized (self) {
         if (_presentationSuspended == suspended) return;
         _presentationSuspended = suspended;
+        _clock.epoch++;
+        _clock.zeros = 0;
+        _clock.firstCompletionMs = 0;
         _lastRenderedSampleTimeMs = 0;
         _lastRenderedEnqueueTimeMs = 0;
         _renderIntervalSampleCount = _renderIntervalSampleIndex = 0;
@@ -2069,54 +2077,7 @@ static CGDirectDisplayID getDisplayID(NSScreen* screen)
     @synchronized (self) { return _presentationSuspended; }
 }
 
-- (void)recordRenderedFrameSampleAtTimeMs:(uint64_t)renderSampleNowMs
-                            enqueueTimeMs:(uint64_t)enqueueTimeMs
-                 presentationTimeSeconds:(double)presentationTimeSeconds
-{
-    void (^firstFrameHandler)(void) = nil;
-    @synchronized (self) {
-    if (_presentationSuspended || !isfinite(presentationTimeSeconds) || presentationTimeSeconds <= 0) return;
-    double preciseNowMs = presentationTimeSeconds * 1000.0;
-    if (_lastRenderedSampleTimeMs != 0 && preciseNowMs > _lastRenderedSampleTimeMs) {
-        double renderInterval = preciseNowMs - _lastRenderedSampleTimeMs;
-        // Without both arrival times, treat the frame as arriving on cadence.
-        double arrivalInterval = (enqueueTimeMs != 0 && _lastRenderedEnqueueTimeMs != 0 &&
-                                  enqueueTimeMs >= _lastRenderedEnqueueTimeMs)
-            ? (double)(enqueueTimeMs - _lastRenderedEnqueueTimeMs) : renderInterval;
-        if (renderInterval > 100.0 && renderInterval - arrivalInterval > 50.0) _renderClientStallTotal++;
-        _renderIntervalSamples[_renderIntervalSampleIndex] = renderInterval;
-        _arrivalIntervalSamples[_renderIntervalSampleIndex] = arrivalInterval;
-        _renderIntervalSampleIndex = (_renderIntervalSampleIndex + 1) % kMLRenderIntervalSampleCapacity;
-        if (_renderIntervalSampleCount < kMLRenderIntervalSampleCapacity) _renderIntervalSampleCount++;
-    }
-    if (preciseNowMs > _lastRenderedSampleTimeMs) _lastRenderedSampleTimeMs = preciseNowMs;
-    if (enqueueTimeMs != 0) _lastRenderedEnqueueTimeMs = enqueueTimeMs;
-
-    _activeWndVideoStats.renderedFrames++;
-    [self noteRenderedFrameFps];
-    if (enqueueTimeMs != 0 && renderSampleNowMs >= enqueueTimeMs) {
-        _activeWndVideoStats.totalRenderTime += renderSampleNowMs - enqueueTimeMs;
-    }
-
-    VideoStats snapshotStats = _activeWndVideoStats;
-    snapshotStats.jitterMs = _jitterMsEstimate;
-    [self applyRenderPacingMetricsToStats:&snapshotStats];
-    snapshotStats.renderClientStallTotal = _renderClientStallTotal;
-    snapshotStats.lastUpdatedTimestamp = renderSampleNowMs;
-    _videoStats = snapshotStats;
-
-    if (_firstFramePresentedMs == 0) {
-        // Same moment hasPresentedVideo turns true: the enhanced path counts frames only
-        // once the drawable was presented, the other paths only once the layer is ready.
-        _firstFramePresentedMs = LiGetMillis();
-        firstFrameHandler = self.firstFramePresentedHandler;
-        self.firstFramePresentedHandler = nil;
-    }
-    }
-    if (firstFrameHandler != nil) {
-        firstFrameHandler();
-    }
-}
+#include "MLRenderedFrameSample.inc"
 
 - (void)releasePreviousEnhancedFrames
 {
@@ -3197,8 +3158,7 @@ static CGDirectDisplayID getDisplayID(NSScreen* screen)
     _enhancedStartupPacingUntilMs = 0;
     @synchronized (self) {
         _enhancedStartupPresentedFrameCount = 0;
-        _metalStartupGeneration++;
-        _firstMetalCompletionMs = 0;
+        MLResetPresentationClock(&_clock);
     }
     _didLogEnhancedStartupPacing = NO;
     _metalInflightLimit = 0;
@@ -5493,13 +5453,15 @@ void decompressionOutputCallback(void *decompressionOutputRefCon, void *sourceFr
 
         NSUInteger presentedCount = 0;
         NSUInteger startupGeneration = 0;
+        BOOL probe = NO;
         if (!presentingInterpolatedFrame && frameSequence != 0) {
             @synchronized(self) {
                 if (frameSequence != _lastPresentedFrameSequence) {
                     _lastPresentedFrameSequence = frameSequence;
                     _enhancedStartupPresentedFrameCount += 1;
                     presentedCount = _enhancedStartupPresentedFrameCount;
-                    startupGeneration = _metalStartupGeneration;
+                    startupGeneration = _clock.epoch;
+                    probe = !_clock.reliable && !_presentationSuspended;
                 }
             }
         }
@@ -5512,29 +5474,20 @@ void decompressionOutputCallback(void *decompressionOutputRefCon, void *sourceFr
         }
         if (presentedCount > 0) {
             __weak VideoDecoderRenderer *weakSelf = self;
-            // Observe only the first few distinct source frames, so a failed
-            // first buffer can recover without ongoing per-frame overhead.
-            if (presentedCount <= 3) {
-                [commandBuffer addCompletedHandler:^(id<MTLCommandBuffer> completed) {
-                    VideoDecoderRenderer *renderer = weakSelf;
-                    if (!renderer || completed.status != MTLCommandBufferStatusCompleted) {
-                        return;
-                    }
-                    @synchronized (renderer) {
-                        if (renderer->_metalStartupGeneration == startupGeneration &&
-                            renderer->_firstMetalCompletionMs == 0) {
-                            renderer->_firstMetalCompletionMs = LiGetMillis();
-                        }
-                    }
-                }];
-            }
-            [drawable addPresentedHandler:^(id<MTLDrawable> presentedDrawable) {
-                VideoDecoderRenderer *renderer = weakSelf;
-                if (presentedDrawable.presentedTime > 0) {
-                    [renderer recordRenderedFrameSampleAtTimeMs:LiGetMillis() enqueueTimeMs:frameEnqueueTimeMs
-                                       presentationTimeSeconds:presentedDrawable.presentedTime];
-                }
-            }];
+            MLObserveDrawable(drawable, commandBuffer, self, probe, ^(double time, BOOL complete, double now) {
+                VideoDecoderRenderer *r = weakSelf;
+                if (!r || r->_presentationSuspended) return;
+                BOOL wasEstimating = r->_clock.zeros == 3;
+                double sample = MLPresentationSample(&r->_clock, startupGeneration, time, complete, now);
+                if (!sample) return;
+                if (!time && !wasEstimating) Log(LOG_I, @"[video] Missing display timestamps, estimating frames from Metal callbacks");
+                [r recordRenderedFrameSampleAtTimeMs:LiGetMillis() enqueueTimeMs:frameEnqueueTimeMs
+                            presentationTimeSeconds:sample estimated:time == 0];
+            }, ^{
+                VideoDecoderRenderer *r = weakSelf;
+                if (r && r->_clock.epoch == startupGeneration && !r->_clock.firstCompletionMs)
+                    r->_clock.firstCompletionMs = LiGetMillis();
+            });
         }
         [commandBuffer presentDrawable:drawable];
         [commandBuffer commit];
@@ -5598,8 +5551,7 @@ void decompressionOutputCallback(void *decompressionOutputRefCon, void *sourceFr
     _enhancedStartupPacingUntilMs = _rendererStartTimeMs + kMLEnhancedStartupPacingWindowMs;
     @synchronized (self) {
         _enhancedStartupPresentedFrameCount = 0;
-        _metalStartupGeneration++;
-        _firstMetalCompletionMs = 0;
+        MLResetPresentationClock(&_clock);
     }
     _didLogEnhancedStartupPacing = NO;
     if (self.directSubmission) {
@@ -5888,8 +5840,7 @@ static CVReturn displayLinkCallback(CVDisplayLinkRef displayLink,
     _enhancedStartupPacingUntilMs = 0;
     @synchronized (self) {
         _enhancedStartupPresentedFrameCount = 0;
-        _metalStartupGeneration++;
-        _firstMetalCompletionMs = 0;
+        MLResetPresentationClock(&_clock);
     }
     _didLogEnhancedStartupPacing = NO;
     _metalInflightLimit = 0;

@@ -738,6 +738,10 @@ static const NSTimeInterval MLStreamDisconnectCloseDeadlineSeconds = 0.8;
     });
 }
 
+- (void)windowDidChangeScreen:(NSNotification *)note {
+    if ([self isOurWindowTheWindowInNotiifcation:note]) [self.streamMan.connection.renderer resetDisplayTiming];
+}
+
 - (void)windowDidFailToExitFullScreen:(NSWindow *)window {
     [self recoverFullscreenClose:window timedOut:NO];
 }

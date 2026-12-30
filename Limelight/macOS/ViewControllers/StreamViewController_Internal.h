@@ -608,8 +608,7 @@ static const NSTimeInterval MLStatsOverlayRefreshIntervalSec = 0.5;
 - (BOOL)isWindowBorderlessMode;
 - (StreamViewMac *)streamView;
 - (void)prepareForStreaming;
-// Logs the "[startup] first frame" timeline once per stream attempt.
-- (void)logStartupSummary;
+- (void)finishWaitingForFirstRenderedFrameVia:(NSString *)source;
 - (void)scheduleInitialRenderedFrameCheckForGeneration:(NSUInteger)generation remainingAttempts:(NSUInteger)remainingAttempts;
 - (void)stageStarting:(const char *)stageName;
 - (void)stageComplete:(const char *)stageName;
