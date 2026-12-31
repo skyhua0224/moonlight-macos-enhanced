@@ -425,7 +425,7 @@ static int rtt_connect(const char *host, int port, int timeout_ms, int *connect_
         t0 = rtt_now_us();
         if (connect(s, ai->ai_addr, ai->ai_addrlen) != 0 && errno != EINPROGRESS) {
             close(s);
-            break;
+            continue;
         }
         pfd.fd = s;
         pfd.events = POLLOUT;
@@ -434,10 +434,9 @@ static int rtt_connect(const char *host, int port, int timeout_ms, int *connect_
             if (connect_us != NULL) {
                 *connect_us = (int)(rtt_now_us() - t0);
             }
-        } else {
-            close(s);
+            break;   /* one open connection is all a probe ever holds */
         }
-        break;
+        close(s);
     }
     freeaddrinfo(list);
     return fd;

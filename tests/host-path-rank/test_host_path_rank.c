@@ -274,6 +274,9 @@ int main(void) {
         expect(rc == 0 && r.samples == 1 && !r.reused && host_app_rtt_display_ms(r.median_us) <= 15,
                "app rtt: a chunked answer on a kept connection still gives a number, without waiting for the close");
         srv_chunked = 0;
+        /* the server listens on IPv4 only: a name that resolves to ::1 first falls through to the address that answers */
+        rc = host_app_rtt_measure("localhost", srv_port, 5, 1500, &r);
+        expect(rc == 0, "app rtt: a name whose first address refuses is measured over the next one");
         const char *loopback = inet_ntoa((struct in_addr){htonl(INADDR_LOOPBACK)});
         for (int mode = 1; mode <= 2; mode++) {
             atomic_store(&stalled, mode);
