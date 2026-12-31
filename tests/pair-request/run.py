@@ -63,3 +63,6 @@ assert not re.search(r'Log\([^;]*\b(?:PIN|salt|saltedPIN)\b', pair, re.I), 'pair
 for line in http.splitlines():
     if 'Log(' in line and re.search(r'[, ](?:request(?:\.request\.URL)?|response|error)\);', line):
         assert 'if (!pairing)' in line, 'unfiltered HTTP log: ' + line
+# The parser also reads pairing answers: it may not write their fields anywhere.
+parser = (network / 'HttpResponse.m').read_text()
+assert not re.search(r'Log\([^;]*_elements', parser), 'parsed answer in log'
