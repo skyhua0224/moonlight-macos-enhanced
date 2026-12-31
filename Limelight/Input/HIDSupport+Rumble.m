@@ -89,6 +89,11 @@ SwitchCommonOutputPacket_t switchRumblePacket;
 
 - (void)routeRumbleForPlayer:(unsigned short)player low:(UInt16)low high:(UInt16)high {
     if ((low || high) && !self.shouldSendInputEvents) return;
+    // With the system driver no HID slot gets a player number: its rumble fallback (player one only) writes directly.
+    if (self.controllerDriver != 0) {
+        if (player == 0) [self rumbleLowFreqMotor:low highFreqMotor:high];
+        return;
+    }
     for (HIDPadSlot *slot in self.padSlots) {
         if (slot.player != player || !slot.announced) continue;
         if (slot.family == PAD_FAMILY_STEAM) [self rumbleSteamPad:slot low:low high:high];

@@ -441,6 +441,10 @@ int main(void) {
         s.controllerDriver = 1;
         press(s, &seriesA, 1, 1);
         CHECK(gAssigned == 0 && gArrivalCount == 0 && gStateCount == 0);
+        [s routeRumbleForPlayer:0 low:1 high:2];
+        CHECK(s.legacyWrites == 1 && !s.rumbleTarget);
+        [s routeRumbleForPlayer:1 low:1 high:2];
+        CHECK(s.legacyWrites == 1 && !s.rumbleTarget);
 
         printf("Gamepad-mouse mode, two pads:\n");
         s = fresh(0);
