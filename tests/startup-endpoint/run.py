@@ -45,7 +45,7 @@ fixture = r'''
 @implementation App
 @end
 @interface StreamConfiguration : NSObject
-@property NSString *host,*hostUUID;
+@property NSString *host,*hostUUID,*networkInterface;
 @end
 @implementation StreamConfiguration
 @end
@@ -56,12 +56,31 @@ static NSDictionary *settings;
 @implementation SettingsClass
 + (NSDictionary *)getSettingsFor:(NSString *)uuid { return settings; }
 @end
+static NSString *failedAddress, *pinnedInterfaceName;
+@interface StreamPathHealth : NSObject
+@end
+@implementation StreamPathHealth
++ (BOOL)shouldAvoidHost:(NSString *)uuid address:(NSString *)address { return [address isEqual:failedAddress]; }
++ (NSDictionary *)recentFailureForHost:(NSString *)uuid address:(NSString *)address { return @{}; }
+@end
+@interface Utils : NSObject
+@end
+@implementation Utils
++ (unsigned)usableInterfaceIndexForName:(NSString *)name { return [name isEqual:@"available"]; }
+@end
+@interface LanguageManager : NSObject
+@end
+@implementation LanguageManager
++ (instancetype)shared { return [self new]; }
+- (NSString *)localize:(NSString *)key { return @"%@"; }
+@end
 @interface ConnectionEndpointStore : NSObject
 + (NSArray<NSString *> *)allEndpointsForHost:(TemporaryHost *)host;
 + (NSString *)normalizedAddress:(NSString *)address;
 + (NSString *)streamEndpointForHost:(TemporaryHost *)host connectionMethod:(NSString *)method;
 @end
 @implementation ConnectionEndpointStore
++ (NSString *)networkInterfaceForHost:(NSString *)uuid { return pinnedInterfaceName; }
 + (NSArray<NSString *> *)allEndpointsForHost:(TemporaryHost *)host { return host.endpoints ?: @[]; }
 + (NSString *)normalizedAddress:(NSString *)address { return address ?: @""; }
 ''' + resolver + r'''
@@ -83,6 +102,14 @@ static NSDictionary *settings;
 @property StreamViewController *destinationController;
 @end
 @implementation NSStoryboardSegue
+@end
+@interface StreamingSessionManager : NSObject
+@end
+@implementation StreamingSessionManager
++ (instancetype)shared { return [self new]; }
+- (void)noteStreamViewController:(StreamViewController *)controller forHost:(NSString *)uuid {
+ assert(controller && uuid.length);
+}
 @end
 @interface Apps : NSObject
 @property App *runningApp;
@@ -124,6 +151,15 @@ int main(void) { @autoreleasepool {
  s.app.host=host(@"one",nil,@[@"offline"],@{@"offline":@0});
  assert(selectTarget(s,@"Auto")==nil && s.launchFailures==2);
  puts("PASS: first launch, same-window retry, manual priority, active/disabled/offline routes, custom ports and empty hosts");
+ s=stream(host(@"one",@"192.0.2.10",@[@"192.0.2.10",@"192.0.2.11"],@{@"192.0.2.11":@1}));
+ failedAddress=@"192.0.2.10";
+ assert([selectTarget(s,@"Auto") isEqual:@"192.0.2.11"]);
+ assert([selectTarget(s,failedAddress) isEqual:failedAddress]);
+ pinnedInterfaceName=@"missing";
+ [s selectInto:[StreamConfiguration new]];assert(s.launchFailures==1);
+ pinnedInterfaceName=@"available";
+ StreamConfiguration *config=[StreamConfiguration new];[s selectInto:config];
+ assert(s.launchFailures==1 && [config.networkInterface isEqual:pinnedInterfaceName]);
  // A cached app must share current host updates, but never be rebound to another PC.
  Apps *apps=[Apps new];apps.runningApp=[App new];
  apps.runningApp.host=host(@"one",nil,@[],@{});

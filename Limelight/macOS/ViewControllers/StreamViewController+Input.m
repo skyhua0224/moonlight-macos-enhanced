@@ -12,6 +12,102 @@ static const NSUInteger MLMaxImeCommitLength = 4096;
 
 @implementation StreamViewController (InputExtensions)
 
+- (BOOL)shouldDeferCommandModifierForShortcutHandlingWithEvent:(NSEvent *)event {
+    if (event == nil || self.app.host.uuid.length == 0) {
+        return NO;
+    }
+
+    if (self.commandModifierHeldForPointer) return NO;
+
+    BOOL isCommandKeyEvent = (event.keyCode == kVK_Command || event.keyCode == kVK_RightCommand);
+    NSEventModifierFlags relevantModifiers = MLRelevantShortcutModifiers(event.modifierFlags);
+    if (!isCommandKeyEvent || relevantModifiers != NSEventModifierFlagCommand) {
+        return NO;
+    }
+
+    // In Windows key order mode Command is the held LeftAlt key. It must reach
+    // HIDSupport immediately so a host shortcut can use it for the whole hold.
+    if ([SettingsClass keyboardCompatibilityModeFor:self.app.host.uuid] ==
+        KeyboardCompatibilityModeSwapOptionAndCommand) {
+        return NO;
+    }
+
+    // A bare Command key opens Start on release even in free-mouse mode,
+    // where pointer capture can be disabled while the stream window is key.
+    return YES;
+}
+
+- (void)forwardDeferredCommandModifierForPointerEvent:(NSEvent *)event reason:(NSString *)reason {
+    if (!self.deferredCommandModifierPendingForShortcutTranslation) {
+        return;
+    }
+    if ((MLRelevantShortcutModifiers(event.modifierFlags) & NSEventModifierFlagCommand) == 0) {
+        return;
+    }
+    if (!self.hidSupport.shouldSendInputEvents) {
+        // Nothing reaches the host yet (for example the click that captures the
+        // pointer). Keep the deferral for the next pointer event.
+        return;
+    }
+
+    NSEvent *commandEvent = self.deferredCommandModifierEvent;
+    [self resolveDeferredCommandModifierWithoutRemoteTapWithReason:reason event:event];
+    if (commandEvent == nil) return;
+
+    self.commandModifierHeldForPointer = YES;
+    KeyboardCompatibilityMode mode = [SettingsClass keyboardCompatibilityModeFor:self.app.host.uuid];
+    if (mode == KeyboardCompatibilityModeShortcutTranslation || mode == KeyboardCompatibilityModeHybrid) {
+        [self.hidSupport beginDeferredShortcutTranslationCommandHoldForKeyCode:commandEvent.keyCode];
+    } else {
+        [self.hidSupport flagsChanged:commandEvent];
+        if ([MLDeckActivity reportsWindowsWithHostUUID:self.app.host.uuid]) [self.hidSupport maskPointerWinKey];
+    }
+}
+
+- (BOOL)forwardCapturedKeyDown:(NSEvent *)event {
+    if (!self.systemShortcutCapture.installed || !self.hidSupport.shouldSendInputEvents) return NO;
+    NSEventModifierFlags flags = MLRelevantShortcutModifiers(event.modifierFlags);
+    BOOL command = flags == NSEventModifierFlagCommand && (event.keyCode == kVK_ANSI_1 || event.keyCode == kVK_ANSI_W);
+    BOOL tab = event.keyCode == kVK_Tab && (flags & ~NSEventModifierFlagShift) == NSEventModifierFlagOption;
+    BOOL copy = event.keyCode == kVK_ANSI_C && flags == NSEventModifierFlagControl;
+    NSNumber *key = @(event.keyCode);
+    if (![self.heldKeyEquivalentCodes containsObject:key]) {
+        if (!command && !tab && !copy) return NO;
+        // Translation rules and the stream's own shortcuts (Command+W opens the disconnect options) stay local.
+        if ([self keyboardTranslationRuleMatchingEvent:event]) return NO;
+        for (NSString *action in [StreamShortcutProfile actionOrder]) {
+            if ([self event:event matchesShortcut:[self streamShortcutForAction:action]]) return NO;
+        }
+    }
+    [self.hidSupport keyDown:event];
+    if (!self.heldKeyEquivalentCodes) self.heldKeyEquivalentCodes = [NSMutableSet set];
+    [self.heldKeyEquivalentCodes addObject:key];
+    return YES;
+}
+
+- (void)resetKeyboardRouting {
+    self.deferredCommandModifierPendingForShortcutTranslation = NO;
+    self.deferredCommandModifierForwardedAsHeld = NO;
+    self.deferredCommandModifierEvent = nil;
+    self.commandModifierHeldForPointer = NO;
+    self.deferredCommandModifierDispatchToken++;
+    [self.heldKeyEquivalentCodes removeAllObjects];
+}
+
+- (void)configureKeyboardRouting {
+    [self resetKeyboardRouting];
+    __weak typeof(self) owner = self;
+    __weak HIDSupport *hid = self.hidSupport;
+    self.hidSupport.keyboardResetHandler = ^{
+        if (owner.hidSupport == hid) [owner resetKeyboardRouting];
+    };
+    self.hidSupport.gcPointerModifierHandler = ^{
+        if (owner.hidSupport == hid) {
+            [owner forwardDeferredCommandModifierForPointerEvent:owner.deferredCommandModifierEvent reason:@"gc-pointer"];
+        }
+    };
+}
+
 #pragma mark - Precision touchpad
 
 - (void)configurePrecisionTouchpadInput {

@@ -306,19 +306,10 @@ static const NSTimeInterval MLStatsOverlayRefreshIntervalSec = 0.5;
 @property (nonatomic) NSUInteger inputDiagnosticsAbsoluteDuplicateSkips;
 @property (nonatomic) NSUInteger inputDiagnosticsCoreHIDRawEvents;
 @property (nonatomic) NSUInteger inputDiagnosticsCoreHIDDispatches;
-// The free mouse (CoreHID virtual cursor): how long mouse events waited for the main thread, and the position
-// corrections that went to the host. Main thread only.
 @property (nonatomic) NSUInteger inputDiagnosticsFreeMouseEventAgeCount;
 @property (nonatomic) double inputDiagnosticsFreeMouseEventAgeSumMs;
 @property (nonatomic) double inputDiagnosticsFreeMouseEventAgeMaxMs;
 @property (nonatomic) NSUInteger inputDiagnosticsFreeMouseEventAgeOver8Ms;
-@property (nonatomic) NSUInteger inputDiagnosticsFreeMouseCorrections;
-@property (nonatomic) NSUInteger inputDiagnosticsFreeMouseLiveReconciles;
-@property (nonatomic) NSUInteger inputDiagnosticsFreeMouseLiveCorrections;
-@property (nonatomic) double inputDiagnosticsFreeMouseLiveMaxDrift;
-@property (nonatomic) double inputDiagnosticsFreeMouseLiveMapMaxError;
-@property (nonatomic) double inputDiagnosticsFreeMouseCorrectionMaxDrift;
-@property (nonatomic) NSTimeInterval inputDiagnosticsFreeMouseCorrectionLastLogUptime;
 @property (nonatomic) NSUInteger inputDiagnosticsSuppressedRelativeEvents;
 @property (nonatomic) NSInteger inputDiagnosticsRawRelativeDeltaX;
 @property (nonatomic) NSInteger inputDiagnosticsRawRelativeDeltaY;
@@ -502,6 +493,8 @@ static const NSTimeInterval MLStatsOverlayRefreshIntervalSec = 0.5;
 @property (nonatomic) BOOL deferredCommandModifierPendingForShortcutTranslation;
 @property (nonatomic) BOOL deferredCommandModifierForwardedAsHeld;
 @property (nonatomic) NSUInteger deferredCommandModifierDispatchToken;
+@property (nonatomic, strong) NSEvent *deferredCommandModifierEvent;
+@property (nonatomic) BOOL commandModifierHeldForPointer;
 
 @property (nonatomic) BOOL savedPresentationOptionsValid;
 @property (nonatomic) NSApplicationPresentationOptions savedPresentationOptions;
@@ -580,6 +573,8 @@ static const NSTimeInterval MLStatsOverlayRefreshIntervalSec = 0.5;
 @property (nonatomic) BOOL fullscreenTransitionInProgress;
 @property (nonatomic) BOOL streamMenuEntrypointsUpdateScheduled;
 @property (nonatomic) BOOL pendingCloseWindowAfterFullscreenExit;
+@property (nonatomic, weak) NSWindow *closeOnLateFullscreenExitWindow;
+@property (nonatomic) NSUInteger fullscreenCloseToken;
 @property (nonatomic) NSUInteger pendingMouseCaptureRetryToken;
 @property (nonatomic) BOOL pendingMouseUncaptureAfterButtonsReleased;
 @property (nonatomic) BOOL pendingMouseUncaptureRecheckScheduled;
@@ -606,9 +601,7 @@ static const NSTimeInterval MLStatsOverlayRefreshIntervalSec = 0.5;
 - (BOOL)isWindowBorderlessMode;
 - (StreamViewMac *)streamView;
 - (void)prepareForStreaming;
-// Logs the "[startup] first frame" timeline once per stream attempt.
-- (void)logStartupSummary;
-- (void)scheduleInitialRenderedFrameCheckForGeneration:(NSUInteger)generation remainingAttempts:(NSUInteger)remainingAttempts;
+- (void)finishWaitingForFirstRenderedFrameVia:(NSString *)source;
 - (void)stageStarting:(const char *)stageName;
 - (void)stageComplete:(const char *)stageName;
 - (void)connectionStarted;
@@ -632,14 +625,8 @@ static const NSTimeInterval MLStatsOverlayRefreshIntervalSec = 0.5;
 
 @interface StreamViewController (MouseCaptureInternal)
 - (void)prepareCoreHIDFreeMouseStateForFocusRegainWithReason:(NSString *)reason;
-- (KeyboardTranslationRule *)keyboardTranslationRuleMatchingEvent:(NSEvent *)event;
-- (BOOL)performKeyboardTranslationLocalAction:(NSString *)action;
-- (BOOL)handleKeyboardTranslationRuleForEvent:(NSEvent *)event;
-- (BOOL)handleOverlayShortcutForEvent:(NSEvent *)event route:(NSString *)route;
-- (BOOL)handleReleaseMouseCaptureKeyShortcutForEvent:(NSEvent *)event route:(NSString *)route;
-- (BOOL)shouldDeferCommandModifierForShortcutHandlingWithEvent:(NSEvent *)event;
-- (void)resolveDeferredCommandModifierWithoutRemoteTapWithReason:(NSString *)reason event:(NSEvent *)event;
 @end
+#import "StreamViewController+KeyboardRouting.h"
 @interface StreamViewController (MenuUI) <MLStreamScopedCallbackOwner, NSMenuDelegate>
 - (void)startRemoteDisplayScaleForCurrentSession;
 - (void)endRemoteDisplayScaleSession;
@@ -765,11 +752,10 @@ static const NSTimeInterval MLStatsOverlayRefreshIntervalSec = 0.5;
                                         clampToBounds:(BOOL)clampToBounds
                                                reason:(NSString *)reason;
 - (void)reassertHiddenLocalCursorIfNeededWithReason:(NSString *)reason;
-- (void)prepareCoreHIDVirtualCursorForSystemPointerSyncIfNeeded;
+- (void)prepareCoreHIDSystemPointerSyncIfNeeded;
 - (void)syncRemoteCursorToCurrentPointerClamped;
 - (void)syncRemoteCursorToViewPoint:(NSPoint)viewPoint clampToBounds:(BOOL)clampToBounds;
-- (void)reconcileHybridFreeMouseAnchorToCurrentPointer;
-- (void)reconcileHybridFreeMouseAnchorToCurrentPointerForEvent:(NSEvent *)event;
+- (void)refreshFreeMouseMap;
 - (void)syncRemoteCursorToMouseEvent:(NSEvent *)event clampToBounds:(BOOL)clampToBounds;
 - (MLFreeMouseExitEdge)freeMouseExitEdgeForEvent:(NSEvent *)event;
 - (BOOL)shouldUncaptureFreeMouseForEdgeEvent:(NSEvent *)event;

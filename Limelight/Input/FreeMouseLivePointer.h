@@ -4,14 +4,7 @@
 //  The system pointer, read from a thread that is not the main thread, in the stream view's coordinates. Plain C, so
 //  tests/free-mouse-truth can run it.
 //
-//  The CoreHID free-mouse virtual cursor is reconciled against the pointer. The main thread gets the AppKit mouse
-//  events that used to trigger that, and it gets them late and coalesced when it is busy (about 40 a second, 16 ms old,
-//  in the log of a user with a 1000 Hz mouse); the cursor then drifts between reconciles and every reconcile is a visible
-//  step. The pointer itself can be read at any time: CGEventCreate(NULL) + CGEventGetLocation return it in global
-//  display coordinates (points, origin at the top left of the main display). The view's position in those
-//  coordinates is only known to the main thread, so the main thread calibrates a fixed offset against NSEvent
-//  mouseLocation when it handles an event, and the reconcile thread applies it.
-//
+//  AppKit maps the view origin to global coordinates. No two moving pointer samples are paired.
 //    viewX = cgX + ax
 //    viewY = ySign * cgY + by      (ySign is -1 for a view whose y axis points up, +1 for a flipped view)
 //
@@ -22,7 +15,24 @@
 #include <math.h>
 #include <stdbool.h>
 
-#include "FreeMouseVirtualCursor.h"
+#include <stddef.h>
+#include <stdint.h>
+
+typedef struct { double x, y; } MLFreeMousePoint;
+
+// At most one Quartz read per millisecond, including a final read after the device stops.
+typedef struct {
+    uint64_t nextReadNs;
+    double settleAt;
+} MLPointerSampling;
+
+static inline bool MLPointerReadDue(MLPointerSampling *state, double now, bool motion) {
+    if (motion) state->settleAt = now + 0.004;
+    uint64_t ns = (uint64_t)llround(now * 1e9);
+    if (ns < state->nextReadNs) return false;
+    state->nextReadNs = ns + 1000000;
+    return true;
+}
 
 typedef struct {
     bool valid;

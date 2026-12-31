@@ -6,6 +6,7 @@
 //  Copyright © 2017 Moonlight Stream. All rights reserved.
 //
 #import "HIDSupport_Internal.h"
+#import "KeyboardRouting.h"
 
 static uint64_t const HIDGCMouseScrollDuplicateSuppressMs = 45;
 
@@ -45,6 +46,16 @@ static inline BOOL HIDPhysicalWheelModePrefersHighPrecision(HIDPhysicalWheelMode
 }
 
 @implementation HIDSupport (Scroll)
+
+// A mouse chord alone need not cancel Start. Mask it with an unassigned VK while Win is down.
+- (void)maskPointerWinKey {
+    if (!(self.keyboardRemoteModifierMask & (HIDKeyboardRemoteModifierMaskLeftMeta | HIDKeyboardRemoteModifierMaskRightMeta))) return;
+    PML_INPUT_STREAM_CONTEXT inputCtx = HIDInputContext(self);
+    HIDDispatchInput(self, inputCtx, ^{
+        LiSendKeyboardEventCtx(inputCtx, 0xE8, KEY_ACTION_DOWN, MODIFIER_META);
+        LiSendKeyboardEventCtx(inputCtx, 0xE8, KEY_ACTION_UP, MODIFIER_META);
+    });
+}
 
 - (void)handleGCMouseScrollValueY:(float)value API_AVAILABLE(macos(11.0)) {
     if (!self.useGCMouse || !self.shouldSendInputEvents || !isfinite(value) || value == 0.0f) {
@@ -144,13 +155,16 @@ static inline BOOL HIDPhysicalWheelModePrefersHighPrecision(HIDPhysicalWheelMode
         dispatchedAmount = clicks > 0 ? 1 : -1;
     }
 
-    LiNoteScrollTraceLocalDispatchCtx(inputCtx,
-                                      traceId,
-                                      nowMs,
-                                      dispatchedAmount,
-                                      false,
-                                      false);
-    LiSendHighResScrollEventCtx(inputCtx, dispatchedAmount);
+    if (self.gcPointerModifierHandler) self.gcPointerModifierHandler();
+    HIDDispatchInput(self, inputCtx, ^{
+        LiNoteScrollTraceLocalDispatchCtx(inputCtx,
+                                          traceId,
+                                          nowMs,
+                                          dispatchedAmount,
+                                          false,
+                                          false);
+        LiSendHighResScrollEventCtx(inputCtx, dispatchedAmount);
+    });
     [SettingsClass updateScrollInputRuntimeStatusFor:self.host.uuid
                                           summaryKey:@"Scroll Runtime Path GameController"
                                            detailKey:@"Scroll Runtime Detail GameController"];
@@ -467,19 +481,22 @@ static inline BOOL HIDPhysicalWheelModePrefersHighPrecision(HIDPhysicalWheelMode
         BOOL dispatchHorizontal = dispatchedDeltaX != 0;
         short dispatchAmount = dispatchHorizontal ? dispatchedDeltaX : dispatchedDeltaY;
         BOOL dispatchHighRes = highResolutionPath && !quantizedWheel;
-        if (dispatchAmount != 0) {
-            LiNoteScrollTraceLocalDispatchCtx(inputCtx,
-                                              traceId,
-                                              LiGetMillis(),
-                                              dispatchAmount,
-                                              dispatchHighRes,
-                                              dispatchHorizontal);
-        }
-        if (dispatchedDeltaX != 0) {
-            LiSendHighResHScrollEventCtx(inputCtx, dispatchedDeltaX);
-        } else if (dispatchedDeltaY != 0) {
-            LiSendHighResScrollEventCtx(inputCtx, dispatchedDeltaY);
-        }
+        HIDDispatchInput(self, inputCtx, ^{
+            if (dispatchAmount != 0) {
+                LiNoteScrollTraceLocalDispatchCtx(inputCtx,
+                                                  traceId,
+                                                  LiGetMillis(),
+                                                  dispatchAmount,
+                                                  dispatchHighRes,
+                                                  dispatchHorizontal);
+            }
+            if (dispatchedDeltaX != 0) {
+                LiSendHighResHScrollEventCtx(inputCtx, dispatchedDeltaX);
+            } else if (dispatchedDeltaY != 0) {
+                LiSendHighResScrollEventCtx(inputCtx, dispatchedDeltaY);
+            }
+        });
+
     }
 
     [self recordScrollInputDiagnosticsMode:scrollMode

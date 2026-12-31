@@ -80,13 +80,30 @@ static NSInteger compatibilityMode;
   }
 }
 - (void)releaseAllModifierKeys {
+  if (self.sequence.length) [self.sequence appendString:@"!"];
 }
 - (void)sendSyntheticRemoteShortcut:(StreamShortcut *)shortcut {
   self.translatedShortcut = shortcut;
 }
 @end
 
+static BOOL capture;
+static NSString *boundAction;
+static StreamShortcut *boundShortcut;
+static int closeRequests;
+@interface StreamShortcutProfile : NSObject
+@end
+@implementation StreamShortcutProfile
++ (NSArray<NSString *> *)actionOrder {
+  return @[ MLShortcutActionShowDisconnectOptions ];
+}
+@end
+@interface TestCapture : NSObject
+@property BOOL installed;
+@end
+@implementation TestCapture @end
 @interface StreamViewController : NSObject
+@property(strong) TestCapture *systemShortcutCapture;
 @property(strong) RecordingHID *hidSupport;
 @property(strong) TestHost *app;
 @property(strong) TestView *view;
@@ -110,15 +127,17 @@ static NSInteger compatibilityMode;
   return NO;
 }
 - (StreamShortcut *)streamShortcutForAction:(NSString *)action {
-  return nil;
+  return [action isEqualToString:boundAction] ? boundShortcut : nil;
 }
 - (BOOL)event:(NSEvent *)event matchesShortcut:(StreamShortcut *)shortcut {
-  return NO;
+  return shortcut && event.keyCode == shortcut.keyCode &&
+         MLRelevantShortcutModifiers(event.modifierFlags) == shortcut.modifierFlags;
 }
 - (BOOL)isWindowFullscreen {
   return NO;
 }
 - (void)performClose:(id)sender {
+  ++closeRequests;
 }
 - (void)requestStreamCloseWithSource:(NSString *)source {
 }
@@ -165,6 +184,8 @@ static NSEvent *keyEvent(TestKey key, NSEventType type, NSEventModifierFlags fla
 
 static StreamViewController *stream(void) {
   StreamViewController *controller = [StreamViewController new];
+  controller.systemShortcutCapture = [TestCapture new];
+  controller.systemShortcutCapture.installed = capture;
   controller.hidSupport = [RecordingHID new];
   controller.hidSupport.shouldSendInputEvents = YES;
   controller.hidSupport.sequence = [NSMutableString string];
@@ -242,7 +263,19 @@ int main(void) {
     }
     checkHold((TestKey){"Plain A", kVK_ANSI_A, 'a'}, 0, NO, NO);
     checkHold((TestKey){"Control+W", kVK_ANSI_W, 'w'}, NSEventModifierFlagControl, YES, NO);
+    capture = YES;
+    checkHold((TestKey){"Captured Control+C", kVK_ANSI_C, 'c'}, NSEventModifierFlagControl, YES, YES);
+    checkHold((TestKey){"Captured Option+Tab", kVK_Tab, 9}, NSEventModifierFlagOption, YES, YES);
     compatibilityMode = KeyboardCompatibilityModeSwapOptionAndCommand;
+    checkHold((TestKey){"Captured Command+1", kVK_ANSI_1, '1'}, NSEventModifierFlagCommand, YES, YES);
+    checkHold((TestKey){"Captured Command+W", kVK_ANSI_W, 'w'}, NSEventModifierFlagCommand, YES, YES);
+    StreamViewController *game = stream();
+    TestKey w = {"held W", kVK_ANSI_W, 'w'};
+    [game keyDown:keyEvent(w, NSEventTypeKeyDown, 0, NO)];
+    [game onKeyboardEquivalent:keyEvent(w, NSEventTypeKeyDown, NSEventModifierFlagCommand, YES)];
+    [game keyUp:keyEvent(w, NSEventTypeKeyUp, 0, NO)];
+    check("W survives Command", [game.hidSupport.sequence isEqualToString:@"dru"], game.hidSupport.sequence);
+    capture = NO;
     checkHold((TestKey){"Windows-order Command+Tab", kVK_Tab, '\t'}, NSEventModifierFlagCommand, YES, YES);
     compatibilityMode = 0;
 
@@ -273,6 +306,30 @@ int main(void) {
           handled && controller.hidSupport.translatedShortcut == rule.outputShortcut &&
               controller.hidSupport.sequence.length == 0,
           @"F1 -> Control+A");
+
+    // With system shortcut capture on, local bindings still win over forwarding.
+    capture = YES;
+    translationRules = nil;
+    boundAction = MLShortcutActionShowDisconnectOptions;
+    boundShortcut = [StreamShortcut new];
+    boundShortcut.keyCode = kVK_ANSI_W;
+    boundShortcut.modifierFlags = NSEventModifierFlagCommand;
+    controller = stream();
+    handled = [controller onKeyboardEquivalent:keyEvent((TestKey){"W", kVK_ANSI_W, 'w'}, NSEventTypeKeyDown,
+                                                        NSEventModifierFlagCommand, NO)];
+    check("Captured Command+W bound to disconnect options stays local",
+          handled && closeRequests == 1 && controller.hidSupport.sequence.length == 0, controller.hidSupport.sequence);
+    boundAction = nil;
+    rule.trigger.keyCode = kVK_ANSI_C;
+    rule.trigger.modifierFlags = NSEventModifierFlagControl;
+    translationRules = @[ rule ];
+    controller = stream();
+    handled = [controller onKeyboardEquivalent:keyEvent((TestKey){"C", kVK_ANSI_C, 'c'}, NSEventTypeKeyDown,
+                                                        NSEventModifierFlagControl, NO)];
+    check("Captured Control+C with a translation rule is translated",
+          handled && controller.hidSupport.translatedShortcut == rule.outputShortcut &&
+              controller.hidSupport.sequence.length == 0,
+          controller.hidSupport.sequence);
   }
   return failures != 0;
 }

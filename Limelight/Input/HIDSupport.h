@@ -27,20 +27,15 @@ typedef void (^HIDFreeMouseAbsoluteSyncHandler)(void);
 @property(nonatomic) NSInteger rawRelativeDeltaY;
 @property(nonatomic) NSInteger sentRelativeDeltaX;
 @property(nonatomic) NSInteger sentRelativeDeltaY;
-/// Free mouse: reconciles of the virtual cursor against the live pointer made on the CoreHID thread, how many of them
-/// sent a correction, the largest drift (view points) found by one, and the largest disagreement between the live
-/// pointer map and the pointer the main thread read (view points).
-@property(nonatomic) NSUInteger freeMouseLiveReconciles;
-@property(nonatomic) NSUInteger freeMouseLiveCorrections;
-@property(nonatomic) double freeMouseLiveMaxDrift;
-@property(nonatomic) double freeMouseLiveMapMaxError;
 @end
 
 @interface HIDSupport : NSObject
 @property(atomic) BOOL shouldSendInputEvents;
 /// Runs on the main queue when input is switched off (focus lost, menu opened): live touches must be let go.
 @property(nonatomic, copy) void (^touchSuspendHandler)(void);
-/// Returns YES only when a direct-touch begin was observed immediately before this GameController button event.
+@property(nonatomic, copy, nullable) void (^keyboardResetHandler)(void);
+@property(nonatomic, copy, nullable) void (^gcPointerModifierHandler)(void);
+/// Returns YES when a touch consumed the button or the input queue took ownership.
 /// The callback runs on the GameController input path; it must not block.
 @property(nonatomic, copy, nullable) BOOL (^directTouchGCMouseButtonGate)(int button, BOOL pressed, NSTimeInterval time);
 /// LiSendTouchEvent calls that did not go out (input queue full, not initialised, host without the feature), and the
@@ -67,6 +62,8 @@ typedef void (^HIDFreeMouseAbsoluteSyncHandler)(void);
 /// whether a DualSense is listed right now. A stream sets it once at start, so a DualSense that connects later does not
 /// switch the HID driver's pads off.
 @property(nonatomic) NSInteger controllerDriverOverride;
+/// The host asks for motion reports of one player's pad. Any thread.
+- (void)setMotionEventState:(unsigned short)controllerNumber motionType:(unsigned char)motionType reportRateHz:(unsigned short)reportRateHz;
 /// Opens the send gate for a real pad's first parsed value or report (runs hidTakesPadHandler first). Main thread only.
 - (void)markHIDGamepadReportSeen;
 /// What IOHIDManager delivered for the gamepad-class devices it matches, counted whether or not a parser knows the
@@ -81,18 +78,16 @@ typedef void (^HIDFreeMouseAbsoluteSyncHandler)(void);
 - (NSString *)hidDiagnosticSummary;
 @property(nonatomic, copy) uint64_t (^controllerShortcutHandler)(unsigned short, uint32_t);
 - (void)refreshControllerShortcutOutput;
-- (void)toggleControllerMouseMode;
+- (void)toggleControllerMouseModeForPlayer:(unsigned short)player;
 @property(atomic) TemporaryHost *host;
 @property(nonatomic, assign) void *inputContext;
 @property(nonatomic, copy) HIDFreeMouseAbsoluteSyncHandler freeMouseAbsoluteSyncHandler;
 
-/// Main thread: the pointer is at `viewPoint` in the stream view now. Calibrates the map that lets the CoreHID thread
-/// read the pointer in view coordinates without the main thread (FreeMouseLivePointer.h).
-- (void)updateFreeMouseLivePointerMapWithViewPoint:(NSPoint)viewPoint
-                                     referenceSize:(NSSize)referenceSize
-                                       viewFlipped:(BOOL)viewFlipped;
+- (void)updateFreeMouseVideoSize:(CGSize)size stretch:(BOOL)stretch;
+- (void)updateFreeMouseMapWithGlobalOrigin:(CGPoint)origin size:(NSSize)size flipped:(BOOL)flipped;
 /// Main thread: the map is no longer valid (the pointer is not the stream's: capture released, menu, outside the view).
 - (void)invalidateFreeMouseLivePointerMap;
+- (BOOL)sampleFreeMouseMotion;
 
 - (instancetype)init:(TemporaryHost *)host;
 
@@ -129,9 +124,6 @@ typedef void (^HIDFreeMouseAbsoluteSyncHandler)(void);
 - (BOOL)shouldUseAbsolutePointerPathForCurrentConfiguration;
 - (BOOL)shouldUseCoreHIDFreeMouseAbsoluteSyncForCurrentConfiguration;
 - (BOOL)hasRecentCoreHIDMouseMovement;
-/// hasRecentCoreHIDMouseMovement read once for an AppKit mouse event: the first caller for the event reads it and
-/// later callers for the same event get that answer, so the reconciliation and the event dispatch cannot disagree.
-- (BOOL)hasRecentCoreHIDMouseMovementForAppKitEvent:(NSEvent *)event;
 /// The CoreHID mouse state for the log: Input Monitoring, the devices it matched, and whether it was found silent.
 - (NSString *)coreHIDDiagnosticSummary;
 
@@ -164,20 +156,7 @@ typedef void (^HIDFreeMouseAbsoluteSyncHandler)(void);
 - (void)mouseDown:(NSEvent *)event withButton:(int)button;
 - (void)mouseUp:(NSEvent *)event withButton:(int)button;
 - (void)mouseMoved:(NSEvent *)event;
-- (void)setFreeMouseVirtualCursorActive:(BOOL)active;
-- (void)resetFreeMouseVirtualCursorState;
-- (void)updateFreeMouseVirtualCursorAnchorWithViewPoint:(NSPoint)viewPoint
-                                          referenceSize:(NSSize)referenceSize;
-- (BOOL)reconcileFreeMouseVirtualCursorToViewPoint:(NSPoint)viewPoint
-                                     referenceSize:(NSSize)referenceSize
-                               correctionThreshold:(CGFloat)correctionThreshold;
-/// Same, and reports how far (view points, larger axis) the virtual cursor was from `viewPoint` before it was re-anchored.
-- (BOOL)reconcileFreeMouseVirtualCursorToViewPoint:(NSPoint)viewPoint
-                                     referenceSize:(NSSize)referenceSize
-                               correctionThreshold:(CGFloat)correctionThreshold
-                                          driftOut:(nullable double *)driftOut;
-- (BOOL)getFreeMouseVirtualCursorPoint:(NSPoint *)viewPoint
-                         referenceSize:(NSSize *)referenceSize;
+- (void)setFreeMousePointerActive:(BOOL)active;
 - (void)sendAbsoluteMousePositionForViewPoint:(NSPoint)viewPoint
                                 referenceSize:(NSSize)referenceSize
                                 clampToBounds:(BOOL)clampToBounds;
@@ -197,12 +176,14 @@ typedef void (^HIDFreeMouseAbsoluteSyncHandler)(void);
 @end
 
 @interface HIDSupport (ScrollInput)
+- (void)maskPointerWinKey;
 - (void)scrollWheel:(NSEvent *)event;
 @end
 
 @interface HIDSupport (RumbleOutput)
 - (void)submitAuthoredRumbleLow:(unsigned short)low high:(unsigned short)high
                      sequence:(uint32_t)sequence discontinuity:(BOOL)discontinuity;
+- (void)rumbleForPlayer:(unsigned short)player low:(UInt16)low high:(UInt16)high;
 - (void)rumbleLowFreqMotor:(unsigned short)lowFreqMotor
              highFreqMotor:(unsigned short)highFreqMotor;
 @end

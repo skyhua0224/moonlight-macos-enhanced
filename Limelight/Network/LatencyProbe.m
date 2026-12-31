@@ -67,7 +67,9 @@
 }
 
 static NSLock *sRttLock;
-static NSMutableDictionary<NSString *, NSDictionary *> *sRttCache;       // address -> @{ms, when}
+static NSMutableDictionary<NSString *, NSMutableDictionary *> *sRttCache;
+static NSMutableSet<NSString *> *sMeasuring;
+static BOOL sHostPageActive;
 static NSMutableDictionary<NSString *, NSMutableArray<NSNumber *> *> *sStreamRecent;   // "uuid|address" -> recent samples
 static NSDate *sStreamSaved;
 static dispatch_queue_t sRttWriter;
@@ -75,19 +77,21 @@ static dispatch_queue_t sRttWriter;
 + (void)load {
     sRttLock = [[NSLock alloc] init];
     sRttCache = [NSMutableDictionary dictionary];
+    sMeasuring = [NSMutableSet set];
     sStreamRecent = [NSMutableDictionary dictionary];
     sRttWriter = dispatch_queue_create("std.skyhua.rtt-writer", DISPATCH_QUEUE_SERIAL);
 }
 
-+ (NSNumber * _Nullable)appRttMsForAddress:(NSString *)address probeTotalMs:(int)probeTotalMs {
++ (void)setHostPageActive:(BOOL)active {
+    [sRttLock lock];
+    sHostPageActive = active;
+    host_app_rtt_set_active(active);
+    [sRttLock unlock];
+}
+
++ (NSNumber * _Nullable)appRttMsForAddress:(NSString *)address hostUUID:(NSString *)uuid probeTotalMs:(int)probeTotalMs {
     if (![address isKindOfClass:[NSString class]] || address.length == 0) {
         return nil;
-    }
-    [sRttLock lock];
-    NSDictionary *cached = sRttCache[address.lowercaseString];
-    [sRttLock unlock];
-    if (cached != nil && -[(NSDate *)cached[@"when"] timeIntervalSinceNow] < 15.0) {
-        return [cached[@"ms"] intValue] >= 0 ? cached[@"ms"] : nil;
     }
     NSString *host = nil;
     NSString *port = nil;
@@ -95,6 +99,41 @@ static dispatch_queue_t sRttWriter;
     if (host.length == 0) {
         return nil;
     }
+    NSString *key = uuid.length ? uuid.lowercaseString : host.lowercaseString;
+    [sRttLock lock];
+    // one connection per host at a time, one cached number per address; the address measured longest ago goes next
+    NSMutableDictionary *cached = sRttCache[key];
+    if (cached == nil) {
+        cached = [@{@"samples": [NSMutableDictionary dictionary], @"asked": [NSMutableDictionary dictionary],
+                    @"measured": [NSMutableDictionary dictionary], @"deferred": [NSMutableSet set]} mutableCopy];
+        sRttCache[key] = cached;
+    }
+    NSMutableDictionary *samples = cached[@"samples"], *asked = cached[@"asked"], *measured = cached[@"measured"];
+    NSMutableSet *deferred = cached[@"deferred"];
+    NSNumber *previous = samples[address];
+    NSTimeInterval uptime = NSProcessInfo.processInfo.systemUptime;
+    if (sHostPageActive) {
+        asked[address] = @(uptime);
+    }
+    if (!sHostPageActive || [sMeasuring containsObject:key] || uptime < [cached[@"next"] doubleValue]) {
+        [sRttLock unlock];
+        return previous;
+    }
+    for (NSString *other in asked) {
+        BOOL waitedLonger = measured[address] != nil &&
+            (measured[other] == nil || [measured[other] doubleValue] < [measured[address] doubleValue]);
+        // an address that has been silent since the last measurement does not count; a second ask never waits again
+        if (waitedLonger && [asked[other] doubleValue] >= [cached[@"started"] doubleValue] && ![deferred containsObject:address]) {
+            [deferred addObject:address];
+            [sRttLock unlock];
+            return previous;
+        }
+    }
+    [deferred removeAllObjects];
+    measured[address] = @(uptime);
+    cached[@"started"] = @(uptime);
+    [sMeasuring addObject:key];
+    [sRttLock unlock];
     HostAppRtt result;
     int rc = host_app_rtt_measure(host.UTF8String, port.length > 0 ? port.intValue : 47989, 5, 1500, &result);
     NSNumber *value = nil;
@@ -106,7 +145,11 @@ static dispatch_queue_t sRttWriter;
         Log(LOG_I, @"[latency] %@ probe total %d ms / app RTT unavailable (%d): no number is shown", address, probeTotalMs, rc);
     }
     [sRttLock lock];
-    sRttCache[address.lowercaseString] = @{@"ms": value ?: @(-1), @"when": [NSDate date]};
+    NSTimeInterval interval = value ? 15 : MIN(300, MAX(30, 2 * [cached[@"interval"] doubleValue]));
+    samples[address] = value;
+    cached[@"interval"] = @(interval);
+    cached[@"next"] = @(NSProcessInfo.processInfo.systemUptime + interval);
+    [sMeasuring removeObject:key];
     [sRttLock unlock];
     return value;
 }

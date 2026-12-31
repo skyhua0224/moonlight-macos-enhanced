@@ -101,6 +101,9 @@ jobs:
     - name: SDR presentation colour-space test
       run: sh tests/sdr-colorspace/run.sh
 
+    - name: Metal presentation timing tests
+      run: python3 tests/metal-presentation/run.py
+
     # The Bonjour search must not run with the auto-discovery switch off, nor while the host list is out of sight.
     - name: mDNS search policy tests
       if: matrix.variant == 'arm64'
@@ -136,6 +139,9 @@ jobs:
         sh tests/key-routing/run.sh
         python3 tests/key-repeat/run.py
         python3 tests/key-synthetic-command/run.py
+        python3 tests/command-pointer/run.py
+        python3 tests/pair-request/run.py
+        python3 tests/startup-endpoint/run.py
 
     - name: System shortcut capture tests
       if: matrix.variant == 'arm64'
@@ -147,7 +153,9 @@ jobs:
 
     - name: Mouse button release order and GCMouse side button tests
       if: matrix.variant == 'arm64'
-      run: python3 tests/mouse-release-order/run.py
+      run: |
+        python3 tests/mouse-release-order/run.py
+        python3 tests/mouse-mode-buttons/run.py
 
     # With the HID driver a pad it cannot parse (an Xbox pad over Bluetooth LE) must be taken by GameController, not dropped.
     - name: Controller routing tests
@@ -377,6 +385,25 @@ jobs:
         name: Moonlight-macOS-dmg-${{ matrix.variant }}
         path: dist/Moonlight-macOS-Enhanced-${{ matrix.variant }}.dmg
         if-no-files-found: error
+
+    - name: Smoke test a separate Release build on loopback
+      if: matrix.variant == 'arm64'
+      timeout-minutes: 20
+      run: |
+        python3 -m venv "$RUNNER_TEMP/smoke-env"
+        python="$RUNNER_TEMP/smoke-env/bin/python"
+        "$python" -m pip install --only-binary=:all: cryptography==51.0.1
+        bash tests/release-smoke/build.sh "$RUNNER_TEMP/smoke-build"
+        binary="$RUNNER_TEMP/smoke-build/Build/Products/Release/MoonlightEnhanced.app/Contents/MacOS/MoonlightEnhanced"
+        "$python" tests/release-smoke/smoke.py "$binary" "$RUNNER_TEMP/smoke.log"
+
+    - name: Retain smoke stages and exit status
+      if: always() && matrix.variant == 'arm64'
+      uses: actions/upload-artifact@v7
+      with:
+        name: macOS-release-smoke
+        path: ${{ runner.temp }}/smoke.log
+        if-no-files-found: warn
 
   build_universal:
     name: Build universal

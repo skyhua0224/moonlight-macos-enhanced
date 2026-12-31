@@ -846,7 +846,7 @@ static MLEdgeMenuDock MLEdgeMenuDockFromExitEdge(MLFreeMouseExitEdge edge) {
                 MIN(MAX(currentPoint.x, NSMinX(self.view.bounds)), NSMaxX(self.view.bounds)),
                 MIN(MAX(currentPoint.y, NSMinY(self.view.bounds)), NSMaxY(self.view.bounds))
             );
-            [self prepareCoreHIDVirtualCursorForSystemPointerSyncIfNeeded];
+            [self prepareCoreHIDSystemPointerSyncIfNeeded];
             [self syncRemoteCursorToViewPoint:reseedPoint clampToBounds:YES];
         }
         [self captureMouse];

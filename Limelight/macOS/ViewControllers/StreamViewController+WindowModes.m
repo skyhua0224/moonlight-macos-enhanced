@@ -662,23 +662,52 @@ static const NSTimeInterval MLStreamDisconnectCloseDeadlineSeconds = 0.8;
         [self uncaptureMouseWithCode:@"MUC302" reason:@"request-safe-close-window"];
 
         NSWindow *window = self.view.window;
-        if (!window) {
+        // The stop completion and the 0.8s deadline can both arrive during
+        // one Space animation. AppKit may already have cleared the fullscreen
+        // style bit. Only the exit continuation owns the close at this point.
+        if (!window || self.pendingCloseWindowAfterFullscreenExit) {
             return;
         }
 
+        // An explicit retry supersedes the previous timeout.
+        self.closeOnLateFullscreenExitWindow = nil;
         window.ignoresMouseEvents = YES;
         window.alphaValue = 0.0;
         [self teardownStreamMenuEntrypointsForClosingWindow:window];
 
-        if ([self isWindowFullscreen]) {
-            if (!self.pendingCloseWindowAfterFullscreenExit) {
-                self.pendingCloseWindowAfterFullscreenExit = YES;
+        if ([self isWindowFullscreen] || self.fullscreenTransitionInProgress) {
+            self.pendingCloseWindowAfterFullscreenExit = YES;
+            // An exit failure can be retried on the very same window.
+            NSUInteger token = ++self.fullscreenCloseToken;
+            // Do not depend exclusively on didExit. A lost notification must
+            // not strand a transparent, mouse-inert client in Mission Control.
+            __weak NSWindow *closingWindow = window;
+            __weak typeof(self) weakSelf = self;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC),
+                           dispatch_get_main_queue(), ^{
+                __strong typeof(weakSelf) owner = weakSelf;
+                NSWindow *target = closingWindow;
+                if (!owner.pendingCloseWindowAfterFullscreenExit || owner.fullscreenCloseToken != token || !target ||
+                    target.contentViewController != owner || owner.presentationWindowController.window != target) {
+                    return;
+                }
+                if (owner.fullscreenTransitionInProgress || (target.styleMask & NSWindowStyleMaskFullScreen)) {
+                    // A stuck Space must remain interactive, never force a
+                    // second toggle or close a window mid-transition.
+                    [owner recoverFullscreenClose:target timedOut:YES];
+                    return;
+                }
+                owner.pendingCloseWindowAfterFullscreenExit = NO;
+                owner.fullscreenTransitionInProgress = NO;
+                [owner prepareStreamWindowForSafeClose:target];
+                [target close];
+            });
+            if (!self.fullscreenTransitionInProgress) {
                 [window toggleFullScreen:self];
             }
             return;
         }
 
-        self.pendingCloseWindowAfterFullscreenExit = NO;
         [self prepareStreamWindowForSafeClose:window];
         [window close];
     });
@@ -710,14 +739,34 @@ static const NSTimeInterval MLStreamDisconnectCloseDeadlineSeconds = 0.8;
 }
 
 - (void)windowDidFailToExitFullScreen:(NSWindow *)window {
+    [self recoverFullscreenClose:window timedOut:NO];
+}
+
+// macos-windowdidfailtoenterfullscreen-1230: no didEnter will continue the close.
+- (void)windowDidFailToEnterFullScreen:(NSWindow *)window {
+    if (!window || window.contentViewController != self || self.presentationWindowController.window != window) return;
     self.fullscreenTransitionInProgress = NO;
+    if (!self.pendingCloseWindowAfterFullscreenExit && self.closeOnLateFullscreenExitWindow != window) return;
+    self.pendingCloseWindowAfterFullscreenExit = NO;
+    self.closeOnLateFullscreenExitWindow = nil;
+    [self prepareStreamWindowForSafeClose:window];
+    [window close];
+}
+
+- (void)recoverFullscreenClose:(NSWindow *)window timedOut:(BOOL)timedOut {
+    if (!window || window.contentViewController != self || self.presentationWindowController.window != window) return;
+    if (!timedOut) self.fullscreenTransitionInProgress = NO;
+    // A timeout still permits didExit to finish the close. A real failure
+    // cancels that intent, even if AppKit reports it after the timeout.
+    self.closeOnLateFullscreenExitWindow = timedOut ? window : nil;
     if (self.pendingCloseWindowAfterFullscreenExit) {
         // A failed native Space transition must never leave an invisible window.
         self.pendingCloseWindowAfterFullscreenExit = NO;
         window.ignoresMouseEvents = NO;
         window.alphaValue = 1.0;
         [window makeKeyAndOrderFront:nil];
-        Log(LOG_W, @"[window] Fullscreen exit failed while closing; window restored for retry");
+        Log(LOG_W, @"[window] Fullscreen exit %@ while closing; window restored for retry",
+            timedOut ? @"timed out" : @"failed");
     }
 }
 

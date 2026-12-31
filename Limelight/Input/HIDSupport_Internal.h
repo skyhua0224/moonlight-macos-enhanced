@@ -10,7 +10,6 @@
 #import "Ticks.h"
 #import "HIDSupportRumbleTypes.h"
 #import "MLPrecisionTouchpad.h"
-#import "FreeMouseVirtualCursor.h"
 #import "FreeMouseLivePointer.h"
 #import "CoreHIDSilence.h"
 
@@ -21,6 +20,7 @@
 #include "Limelight.h"
 #include "Limelight-internal.h"
 #include "XboxHIDLayout.h"
+#include "SteamHIDLayout.h"
 
 #import <Carbon/Carbon.h>
 #import <IOKit/hid/IOHIDManager.h>
@@ -40,6 +40,18 @@
 @property (nonatomic) uint32_t physicalButtons;
 @property (nonatomic) int family;            // pad_family
 @property (nonatomic, copy) NSString *memoryKey;
+// Steam Controller only.
+@property (nonatomic) BOOL steamExtras;      // announced with a touchpad, and motion when it is on
+@property (nonatomic) steam_state steamState;
+@property (nonatomic, strong, nullable) dispatch_source_t steamRumbleTimer;
+@property (atomic) uint32_t steamMotors;
+@property (nonatomic, strong, nullable) NSObject *steamWrite;
+@property (nonatomic) unsigned steamTouches; // bit 0 left trackpad, bit 1 right one: contacts the host holds
+@property (nonatomic) unsigned short gyroRateHz;
+@property (nonatomic) unsigned short accelRateHz;
+@property (nonatomic) CFAbsoluteTime lastGyroSent;
+@property (nonatomic) CFAbsoluteTime lastAccelSent;
+@property (nonatomic) BOOL gyroMoving;       // the last rotation rate sent was not zero
 @end
 
 @interface HIDSupport () <CoreHIDMouseDriverDelegate>
@@ -56,7 +68,14 @@
 @property (nonatomic) dispatch_queue_t rumbleQueue;
 @property (nonatomic, strong) NSDictionary *mappings;
 @property (nonatomic) IOHIDManagerRef hidManager;
-@property (nonatomic, strong) Controller *controller;
+@property (nonatomic, strong, nullable) NSTimer *steamSettingsTimer;
+@property (nonatomic) BOOL steamSleeping;
+@property (nonatomic, strong, nullable) dispatch_queue_t steamSettingsQueue;
+@property (nonatomic) float steamGyroSensitivity;
+@property (atomic, strong) Controller *controller;
+@property (atomic) NSPoint mouseStick;
+@property (nonatomic, weak) Controller *mouseOwner;
+@property (nonatomic, weak) Controller *menuOwner;
 @property (nonatomic) BOOL gamepadMouseModeEnabled;
 @property (nonatomic) BOOL gamepadMouseModeLongPressMenuEnabled;
 @property (nonatomic) BOOL gamepadMenuPressed;
@@ -85,6 +104,7 @@
 @property (atomic) BOOL waitingForVibrationEnable;
 @property (atomic) UInt32 startedWaitingForVibrationEnable;
 @property (nonatomic) dispatch_queue_t enableVibrationQueue;
+@property (nonatomic) dispatch_queue_t steamRumbleQueue;  // its own: a Switch write may block the other one
 
 @property (nonatomic) BOOL switchUsingBluetooth;
 @property (nonatomic) UInt8 switchCommandNumber;
@@ -107,9 +127,6 @@
 /// after the driver is gone.
 @property (nonatomic, copy) NSString *lastCoreHIDDiagnosticSummary;
 @property (nonatomic) BOOL coreHIDMouseRuntimeFailed;
-/// The event hasRecentCoreHIDMouseMovementForAppKitEvent: last answered for, and its answer (main thread only).
-@property (nonatomic, weak) NSEvent *coreHIDRecencyEvent;
-@property (nonatomic) BOOL coreHIDRecencyEventAnswer;
 @property (nonatomic) NSUInteger keyboardPhysicalModifierSourceMask;
 @property (nonatomic) NSUInteger keyboardRemoteModifierMask;
 @property (nonatomic) NSUInteger keyboardDeferredShortcutTranslationCommandMask;
@@ -120,19 +137,13 @@
 @property (nonatomic) dispatch_queue_t inputQueue;
 @property (nonatomic, strong) MLPrecisionTouchpad *precisionTouchpad;
 @property (atomic) uint64_t suppressRelativeMouseUntilMs;
-@property (nonatomic, strong) NSObject *freeMouseVirtualCursorLock;
-@property (atomic) BOOL freeMouseVirtualCursorRequestedActive;
-@property (nonatomic) NSSize freeMouseVirtualCursorReferenceSize;
-/// The virtual cursor itself (FreeMouseVirtualCursor.h). Read and written only under freeMouseVirtualCursorLock.
-- (MLFreeMouseVirtualCursor *)freeMouseVirtualCursorState;
-/// The live pointer map (FreeMouseLivePointer.h) and when the CoreHID thread last reconciled against it. Read and
-/// written only under freeMouseVirtualCursorLock.
+@property (nonatomic, strong) NSObject *freeMousePointerLock;
+@property (atomic) BOOL freeMouseSamplingActive;
+@property (atomic) CGSize freeMouseVideoSize;
 - (MLLivePointerMap *)freeMouseLivePointerMapState;
-@property (nonatomic) NSTimeInterval freeMouseLiveReconcileLastUptime;
-/// CoreHID thread, once per raw movement: reconciles the virtual cursor against the pointer as it is now, at most every
-/// 4 ms, so the cursor does not wait for the main thread's mouse events.
-- (void)reconcileFreeMouseVirtualCursorFromLivePointerIfDue;
-/// Whether the CoreHID mouse is silent (CoreHIDSilence.h). Read and written only under freeMouseVirtualCursorLock.
+- (MLPointerSampling *)freeMouseSamplingState;
+@property (nonatomic) BOOL freeMouseTailScheduled;
+/// Whether the CoreHID mouse is silent (CoreHIDSilence.h). Read and written only under freeMousePointerLock.
 - (MLCoreHIDSilence *)coreHIDSilenceState;
 /// Stops using CoreHID for the free mouse after the silence verdict: the absolute pointer path, with the reason logged.
 - (void)markCoreHIDMouseSilent;
@@ -159,17 +170,13 @@
 @property (nonatomic) NSInteger inputDiagnosticsRawRelativeDeltaY;
 @property (nonatomic) NSInteger inputDiagnosticsSentRelativeDeltaX;
 @property (nonatomic) NSInteger inputDiagnosticsSentRelativeDeltaY;
-@property (nonatomic) NSUInteger inputDiagnosticsFreeMouseLiveReconciles;
-@property (nonatomic) NSUInteger inputDiagnosticsFreeMouseLiveCorrections;
-@property (nonatomic) double inputDiagnosticsFreeMouseLiveMaxDrift;
-@property (nonatomic) double inputDiagnosticsFreeMouseLiveMapMaxError;
 @property (nonatomic) short lastAbsolutePointerHostX;
 @property (nonatomic) short lastAbsolutePointerHostY;
 @property (nonatomic) short lastAbsolutePointerReferenceWidth;
 @property (nonatomic) short lastAbsolutePointerReferenceHeight;
 @property (nonatomic) uint64_t lastAbsolutePointerAtMs;
 @property (nonatomic, copy) NSString *lastAbsolutePointerSource;
-@property (atomic) BOOL pendingCoalescedAbsolutePointerDispatch;
+@property (nonatomic) uint64_t freeMouseGeneration;
 @property (atomic) BOOL pendingCoalescedAbsolutePointerValid;
 @property (nonatomic) short pendingCoalescedAbsolutePointerHostX;
 @property (nonatomic) short pendingCoalescedAbsolutePointerHostY;
@@ -193,6 +200,7 @@
 - (BOOL)assignPlayerForPad:(HIDPadSlot *)pad;
 - (xbox_stick_shaping)xboxStickShapingForRightStick:(BOOL)right;
 - (void)runWithPadSlot:(HIDPadSlot *)slot body:(void (^)(void))body;
+- (void)resetSteamPad:(HIDPadSlot *)pad;
 - (unsigned)hidActiveMaskFor:(HIDPadSlot *)slot;
 - (void)updateGamepadMenuGesture;
 - (void)setGamepadMouseModeActive:(BOOL)active;
@@ -263,15 +271,15 @@
                               dispatchedY:(short)dispatchedY;
 @end
 
+@interface HIDSupport (SteamSettings)
+- (void)sendSteamSettings;
+- (void)steamPowerChanged:(NSNotification *)notification;
+@end
+
 @interface HIDSupport (PointerInternal)
 - (void)registerMouseCallbacks:(GCMouse *)mouse API_AVAILABLE(macos(11.0));
 - (void)unregisterMouseCallbacks:(GCMouse *)mouse API_AVAILABLE(macos(11.0));
 - (BOOL)initializeDisplayLink;
-- (BOOL)dispatchVirtualFreeMouseDeltaX:(double)deltaX
-                                deltaY:(double)deltaY
-                             sourceTag:(NSString *)sourceTag;
-- (BOOL)getFreeMouseVirtualCursorPoint:(NSPoint *)viewPoint
-                         referenceSize:(NSSize *)referenceSize;
 @end
 
 @interface HIDSupport (RumbleInternal)
@@ -373,6 +381,10 @@ static inline BOOL isKingKong(IOHIDDeviceRef device) {
     UInt16 vendorId = usbIdFromDevice(device, @kIOHIDVendorIDKey);
     UInt16 productId = usbIdFromDevice(device, @kIOHIDProductIDKey);
     return vendorId == 0x045E && productId == 0x02e0;
+}
+
+static inline BOOL isSteamController(IOHIDDeviceRef device) {
+    return steam_is_controller(usbIdFromDevice(device, @kIOHIDVendorIDKey), usbIdFromDevice(device, @kIOHIDProductIDKey));
 }
 
 static inline BOOL isPlayStation(IOHIDDeviceRef device) {
@@ -566,33 +578,6 @@ static inline BOOL HIDAbsoluteMouseReferenceForEvent(NSEvent *event,
 
     NSView *contentView = event.window.contentView;
     NSPoint convertedPoint = [contentView convertPoint:event.locationInWindow fromView:nil];
-    NSSize boundsSize = contentView.bounds.size;
-    if (!isfinite(convertedPoint.x) || !isfinite(convertedPoint.y) ||
-        !isfinite(boundsSize.width) || !isfinite(boundsSize.height)) {
-        return NO;
-    }
-
-    if (viewPoint != NULL) {
-        *viewPoint = convertedPoint;
-    }
-    if (referenceSize != NULL) {
-        *referenceSize = boundsSize;
-    }
-
-    return YES;
-}
-
-static inline BOOL HIDAbsoluteMouseReferenceForCurrentPointer(NSWindow *window,
-                                                              NSPoint *viewPoint,
-                                                              NSSize *referenceSize) {
-    if (window == nil || window.contentView == nil) {
-        return NO;
-    }
-
-    NSView *contentView = window.contentView;
-    NSPoint screenPoint = [NSEvent mouseLocation];
-    NSPoint windowPoint = [window convertPointFromScreen:screenPoint];
-    NSPoint convertedPoint = [contentView convertPoint:windowPoint fromView:nil];
     NSSize boundsSize = contentView.bounds.size;
     if (!isfinite(convertedPoint.x) || !isfinite(convertedPoint.y) ||
         !isfinite(boundsSize.width) || !isfinite(boundsSize.height)) {

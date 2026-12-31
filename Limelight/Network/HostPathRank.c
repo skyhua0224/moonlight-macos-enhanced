@@ -359,6 +359,7 @@ int host_path_presence_online_ms(const int *completion_ms, const int *timeout_ms
 #include <fcntl.h>
 #include <netdb.h>
 #include <poll.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <sys/socket.h>
 #include <sys/types.h>
@@ -374,7 +375,23 @@ static long long rtt_now_us(void) {
     return (long long)ts.tv_sec * 1000000LL + ts.tv_nsec / 1000;
 }
 
-static int rtt_connect(const char *host, int port, int timeout_ms, int *connect_us) {
+static atomic_uint rtt_epoch;
+
+void host_app_rtt_set_active(int active) {
+    if ((atomic_load(&rtt_epoch) & 1) == !!active) atomic_fetch_add(&rtt_epoch, 1);
+}
+
+static int rtt_wait(struct pollfd *descriptor, long long deadline, unsigned epoch) {
+    while (epoch == atomic_load(&rtt_epoch)) {
+        long long remaining = (deadline - rtt_now_us() + 999) / 1000;
+        if (remaining <= 0) break;
+        int ready = poll(descriptor, 1, remaining > 100 ? 100 : (int)remaining);
+        if (ready != 0) return ready;
+    }
+    return -1;
+}
+
+static int rtt_connect(const char *host, int port, int timeout_ms, int *connect_us, unsigned epoch) {
     char service[16];
     struct addrinfo hints, *list = NULL, *ai;
     int fd = -1;
@@ -385,7 +402,7 @@ static int rtt_connect(const char *host, int port, int timeout_ms, int *connect_
     if (getaddrinfo(host, service, &hints, &list) != 0) {
         return -1;
     }
-    for (ai = list; ai != NULL && fd < 0; ai = ai->ai_next) {
+    for (ai = list; ai != NULL && epoch == atomic_load(&rtt_epoch); ai = ai->ai_next) {
         int s = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
         long long t0;
         struct pollfd pfd;
@@ -395,7 +412,12 @@ static int rtt_connect(const char *host, int port, int timeout_ms, int *connect_
         if (s < 0) {
             continue;
         }
-        fcntl(s, F_SETFL, fcntl(s, F_GETFL, 0) | O_NONBLOCK);
+        struct linger abort_on_close = {1, 0};
+        if (setsockopt(s, SOL_SOCKET, SO_LINGER, &abort_on_close, sizeof(abort_on_close)) != 0 ||
+            fcntl(s, F_SETFL, fcntl(s, F_GETFL, 0) | O_NONBLOCK) < 0) {
+            close(s);
+            break;
+        }
         setsockopt(s, IPPROTO_TCP, 1 /* TCP_NODELAY */, &one, sizeof(one));
 #ifdef SO_NOSIGPIPE
         setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
@@ -407,14 +429,14 @@ static int rtt_connect(const char *host, int port, int timeout_ms, int *connect_
         }
         pfd.fd = s;
         pfd.events = POLLOUT;
-        if (poll(&pfd, 1, timeout_ms) == 1 && getsockopt(s, SOL_SOCKET, SO_ERROR, &err, &len) == 0 && err == 0) {
+        if (rtt_wait(&pfd, t0 + timeout_ms * 1000LL, epoch) == 1 && getsockopt(s, SOL_SOCKET, SO_ERROR, &err, &len) == 0 && err == 0) {
             fd = s;
             if (connect_us != NULL) {
                 *connect_us = (int)(rtt_now_us() - t0);
             }
-        } else {
-            close(s);
+            break;   /* one open connection is all a probe ever holds */
         }
+        close(s);
     }
     freeaddrinfo(list);
     return fd;
@@ -423,7 +445,7 @@ static int rtt_connect(const char *host, int port, int timeout_ms, int *connect_
 /* Reads one HTTP answer. *first_us is the time of its first byte (relative to t_send). Returns 1 when the connection can carry
    another request (a Content-Length was given and read, no "Connection: close"), 0 when the answer arrived but the connection
    cannot be reused, -1 on failure. */
-static int rtt_read_answer(int fd, long long t_send, int timeout_ms, long long *first_us) {
+static int rtt_read_answer(int fd, long long t_send, int timeout_ms, long long *first_us, unsigned epoch) {
     char buf[4096];
     size_t have = 0;        /* bytes of the head kept in buf */
     size_t header_end = 0;
@@ -436,7 +458,7 @@ static int rtt_read_answer(int fd, long long t_send, int timeout_ms, long long *
         ssize_t n;
         pfd.fd = fd;
         pfd.events = POLLIN;
-        if (poll(&pfd, 1, timeout_ms) != 1) {
+        if (rtt_wait(&pfd, t_send + timeout_ms * 1000LL, epoch) != 1) {
             return -1;
         }
         if (header_end == 0) {
@@ -445,7 +467,7 @@ static int rtt_read_answer(int fd, long long t_send, int timeout_ms, long long *
             n = recv(fd, buf, sizeof(buf) - 1, 0);
         }
         if (n <= 0) {
-            return got_first && header_end > 0 && content_length == 0 ? 0 : -1;
+            return n == 0 && header_end > 0 && content_length < 0 ? 0 : -1;
         }
         if (!got_first) {
             *first_us = rtt_now_us() - t_send;
@@ -462,9 +484,11 @@ static int rtt_read_answer(int fd, long long t_send, int timeout_ms, long long *
                 char *p;
                 header_end = (size_t)(end - buf) + 4;
                 body_have = have - header_end;
-                for (p = buf; p < end; p++) {
+                for (p = buf; p < end; p = strstr(p, "\r\n") + 2) {
                     if (strncasecmp(p, "content-length:", 15) == 0) {
-                        content_length = strtol(p + 15, NULL, 10);
+                        char *tail;
+                        content_length = strtol(p + 15, &tail, 10);
+                        if (tail == p + 15 || content_length < 0 || *tail != '\r') return -1;
                     } else if (strncasecmp(p, "connection:", 11) == 0) {
                         char *q = p + 11;
                         while (*q == ' ') {
@@ -474,7 +498,7 @@ static int rtt_read_answer(int fd, long long t_send, int timeout_ms, long long *
                             keep = 0;
                         }
                     } else if (strncasecmp(p, "transfer-encoding:", 18) == 0) {
-                        keep = 0;
+                        return 0;   /* the first byte is timed and the body end is not tracked: done with this connection */
                     }
                 }
             } else if (have >= sizeof(buf) - 1) {
@@ -483,7 +507,7 @@ static int rtt_read_answer(int fd, long long t_send, int timeout_ms, long long *
         }
         if (header_end > 0) {
             if (content_length < 0) {
-                return 0;
+                continue;
             }
             if ((long)body_have >= content_length) {
                 return keep ? 1 : 0;
@@ -499,11 +523,8 @@ static int rtt_cmp(const void *a, const void *b) {
 
 int host_app_rtt_measure(const char *host, int port, int wanted_samples, int op_timeout_ms, HostAppRtt *out) {
     int values[32];
-    int counted = 0, reused = 0, connect_us = 0, reconnects = 0;
-    int fd = -1;
-    int fresh = 1;       /* the connection has carried no request yet */
-    int warmed = 0;      /* a request already went over this connection: the next one is a counted sample */
-    int no_warmup = 0;
+    int counted = 0, connect_us = 0;
+    int warmup = -1;
     char request[512];
     int request_len;
     if (host == NULL || out == NULL || port <= 0) {
@@ -521,76 +542,36 @@ int host_app_rtt_measure(const char *host, int port, int wanted_samples, int op_
     if (request_len <= 0 || request_len >= (int)sizeof(request)) {
         return -1;   /* a host name too long for the request line: nothing is sent */
     }
-    while (counted < wanted_samples && reconnects < 4 + wanted_samples) {
+    unsigned epoch = atomic_load(&rtt_epoch);
+    if (epoch & 1) return -1;
+    int fd = rtt_connect(host, port, op_timeout_ms, &connect_us, epoch);
+    if (fd < 0) return -1;
+    while (counted < wanted_samples && epoch == atomic_load(&rtt_epoch)) {
         long long t_send, first = 0;
-        int answer;
-        if (fd < 0) {
-            int took = 0;
-            fd = rtt_connect(host, port, op_timeout_ms, &took);
-            if (fd < 0) {
-                if (counted >= 3) {
-                    break;   /* enough samples were counted before the connection was lost */
-                }
-                return counted > 0 ? -2 : -1;
-            }
-            if (connect_us == 0) {
-                connect_us = took;
-            }
-            fresh = 1;
-            warmed = 0;
-            reconnects++;
-        }
         t_send = rtt_now_us();
-        if (send(fd, request, (size_t)request_len, 0) != request_len) {
-            close(fd);
-            fd = -1;
-            if (warmed) {
-                no_warmup = 1;   /* the connection had answered once and is gone: this host closes after an answer without saying so */
-            }
-            continue;
-        }
-        answer = rtt_read_answer(fd, t_send, op_timeout_ms, &first);
-        if (answer < 0) {
-            close(fd);
-            fd = -1;
-            if (warmed) {
-                no_warmup = 1;   /* same: Foundation Sunshine answers a path it does not know (404) and closes, with no Connection: close */
-            }
-            if (counted == 0 && reconnects >= 2) {
-                return -2;
-            }
-            continue;
-        }
-        if (!warmed && !no_warmup) {
-            warmed = 1;            /* the first request of a connection opens the tunnel's outbound leg: not counted */
-            if (answer == 0) {
-                no_warmup = 1;     /* this host closes after every answer: no connection ever carries a second request, so the
-                                      first request of a fresh connection is the sample (the handshake is still not in it) */
-            }
+        if (send(fd, request, (size_t)request_len, 0) != request_len) break;
+        int answer = rtt_read_answer(fd, t_send, op_timeout_ms, &first, epoch);
+        if (answer < 0) break;
+        if (warmup < 0) {
+            warmup = (int)first;
         } else {
             values[counted++] = (int)first;
-            if (!fresh) {
-                reused++;
-            }
         }
-        fresh = 0;
-        if (answer == 0) {
-            close(fd);
-            fd = -1;
+        if (!answer || counted == wanted_samples) {
+            struct linger graceful = {0, 0};
+            setsockopt(fd, SOL_SOCKET, SO_LINGER, &graceful, sizeof(graceful));
+            break;
         }
     }
-    if (fd >= 0) {
-        close(fd);
-    }
-    if (counted < 3) {
-        return -2;
-    }
+    close(fd);
+    if (warmup < 0) return -2;
+    out->reused = counted;
+    if (!counted) values[counted++] = warmup;
     qsort(values, (size_t)counted, sizeof(int), rtt_cmp);
     out->median_us = values[counted / 2];
     out->min_us = values[0];
     out->max_us = values[counted - 1];
     out->samples = counted;
-    out->reused = reused;
     out->connect_us = connect_us;
     return 0;
 }
