@@ -49,6 +49,7 @@ static atomic_int stalled, resets;
 static int srv_keepalive = 1;
 static int srv_serverinfo_ms = 5;
 static int srv_big_body = 0;   /* answer /serverinfo with a body larger than the 4 KB read buffer */
+static int srv_chunked = 0;    /* answer /serverinfo chunked and keep the connection open */
 static int srv_silent_close = 0;   /* Foundation Sunshine: closes after any answer except /serverinfo, and does not say so */
 static void sleep_ms(int ms) { struct timespec ts = { ms / 1000, (ms % 1000) * 1000000L }; nanosleep(&ts, NULL); }
 static void *serve_conn(void *arg) {
@@ -66,7 +67,10 @@ static void *serve_conn(void *arg) {
                 break;
             }
             sleep_ms(srv_serverinfo_ms);   /* the host builds the answer: display, GPU ... */
-            if (srv_big_body) {
+            if (srv_chunked) {
+                const char *resp = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n19\r\n<root status_code=\"200\"/>\r\n0\r\n\r\n";
+                send(fd, resp, strlen(resp), 0);
+            } else if (srv_big_body) {
                 static char big[9000];
                 char head[96];
                 int hl = snprintf(head, sizeof(head), "HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n", (int)sizeof(big));
@@ -265,6 +269,11 @@ int main(void) {
         expect(rc == 0 && r.reused >= 3, "app rtt: a /serverinfo body larger than the buffer does not end the connection");
         srv_big_body = 0;
         srv_silent_close = 0;
+        srv_chunked = 1;
+        rc = host_app_rtt_measure("127.0.0.1", srv_port, 5, 1500, &r);
+        expect(rc == 0 && r.samples == 1 && !r.reused && host_app_rtt_display_ms(r.median_us) <= 15,
+               "app rtt: a chunked answer on a kept connection still gives a number, without waiting for the close");
+        srv_chunked = 0;
         const char *loopback = inet_ntoa((struct in_addr){htonl(INADDR_LOOPBACK)});
         for (int mode = 1; mode <= 2; mode++) {
             atomic_store(&stalled, mode);

@@ -499,9 +499,7 @@ static int rtt_read_answer(int fd, long long t_send, int timeout_ms, long long *
                             keep = 0;
                         }
                     } else if (strncasecmp(p, "transfer-encoding:", 18) == 0) {
-                        keep = 0;
-                        content_length = -1;
-                        break;
+                        return 0;   /* the first byte is timed and the body end is not tracked: done with this connection */
                     }
                 }
             } else if (have >= sizeof(buf) - 1) {
