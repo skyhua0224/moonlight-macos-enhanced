@@ -153,7 +153,9 @@ jobs:
 
     - name: Mouse button release order and GCMouse side button tests
       if: matrix.variant == 'arm64'
-      run: python3 tests/mouse-release-order/run.py
+      run: |
+        python3 tests/mouse-release-order/run.py
+        python3 tests/mouse-mode-buttons/run.py
 
     # With the HID driver a pad it cannot parse (an Xbox pad over Bluetooth LE) must be taken by GameController, not dropped.
     - name: Controller routing tests

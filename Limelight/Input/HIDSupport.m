@@ -2942,7 +2942,12 @@ void myHIDDeviceRemovalCallback(void * _Nullable        context,
     
     // Mouse Click Logic
     if (self.controller.isMouseMode) {
-        if (self.controller != self.mouseOwner) return;
+        if (self.controller != self.mouseOwner) {
+            // Nothing of the other pad is sent now, but what it holds stays true for when the mouse is given up.
+            if (set) self.controller.lastButtonFlags |= flag;
+            else self.controller.lastButtonFlags &= ~flag;
+            return;
+        }
         if (flag == A_FLAG) {
             // Left Click
             BOOL wasPressed = (self.controller.lastMouseModeButtonFlags & A_FLAG) != 0;
