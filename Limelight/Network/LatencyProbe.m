@@ -67,7 +67,7 @@
 }
 
 static NSLock *sRttLock;
-static NSMutableDictionary<NSString *, NSDictionary *> *sRttCache;
+static NSMutableDictionary<NSString *, NSMutableDictionary *> *sRttCache;
 static NSMutableSet<NSString *> *sMeasuring;
 static BOOL sHostPageActive;
 static NSMutableDictionary<NSString *, NSMutableArray<NSNumber *> *> *sStreamRecent;   // "uuid|address" -> recent samples
@@ -101,12 +101,37 @@ static dispatch_queue_t sRttWriter;
     }
     NSString *key = uuid.length ? uuid.lowercaseString : host.lowercaseString;
     [sRttLock lock];
-    NSDictionary *cached = sRttCache[key];
-    if (!sHostPageActive || [sMeasuring containsObject:key] ||
-        NSProcessInfo.processInfo.systemUptime < [cached[@"next"] doubleValue]) {
-        [sRttLock unlock];
-        return [cached[@"address"] isEqual:address] ? cached[@"ms"] : nil;
+    // one connection per host at a time, one cached number per address; the address measured longest ago goes next
+    NSMutableDictionary *cached = sRttCache[key];
+    if (cached == nil) {
+        cached = [@{@"samples": [NSMutableDictionary dictionary], @"asked": [NSMutableDictionary dictionary],
+                    @"measured": [NSMutableDictionary dictionary], @"deferred": [NSMutableSet set]} mutableCopy];
+        sRttCache[key] = cached;
     }
+    NSMutableDictionary *samples = cached[@"samples"], *asked = cached[@"asked"], *measured = cached[@"measured"];
+    NSMutableSet *deferred = cached[@"deferred"];
+    NSNumber *previous = samples[address];
+    NSTimeInterval uptime = NSProcessInfo.processInfo.systemUptime;
+    if (sHostPageActive) {
+        asked[address] = @(uptime);
+    }
+    if (!sHostPageActive || [sMeasuring containsObject:key] || uptime < [cached[@"next"] doubleValue]) {
+        [sRttLock unlock];
+        return previous;
+    }
+    for (NSString *other in asked) {
+        BOOL waitedLonger = measured[address] != nil &&
+            (measured[other] == nil || [measured[other] doubleValue] < [measured[address] doubleValue]);
+        // an address that has been silent since the last measurement does not count; a second ask never waits again
+        if (waitedLonger && [asked[other] doubleValue] >= [cached[@"started"] doubleValue] && ![deferred containsObject:address]) {
+            [deferred addObject:address];
+            [sRttLock unlock];
+            return previous;
+        }
+    }
+    [deferred removeAllObjects];
+    measured[address] = @(uptime);
+    cached[@"started"] = @(uptime);
     [sMeasuring addObject:key];
     [sRttLock unlock];
     HostAppRtt result;
@@ -121,10 +146,9 @@ static dispatch_queue_t sRttWriter;
     }
     [sRttLock lock];
     NSTimeInterval interval = value ? 15 : MIN(300, MAX(30, 2 * [cached[@"interval"] doubleValue]));
-    NSMutableDictionary *entry = [@{@"address": address, @"interval": @(interval),
-                                    @"next": @(NSProcessInfo.processInfo.systemUptime + interval)} mutableCopy];
-    entry[@"ms"] = value;
-    sRttCache[key] = entry;
+    samples[address] = value;
+    cached[@"interval"] = @(interval);
+    cached[@"next"] = @(NSProcessInfo.processInfo.systemUptime + interval);
     [sMeasuring removeObject:key];
     [sRttLock unlock];
     return value;

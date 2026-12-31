@@ -4,10 +4,13 @@ import tempfile
 
 network = Path(__file__).resolve().parents[2] / 'Limelight/Network'
 source = (network / 'LatencyProbe.m').read_text()
+ranking = (network / 'HostPathRank.c').read_text()
 schedule = source[source.index('static NSLock *sRttLock'):source.index('+ (NSString *)streamKeyForHost:')]
 fixture = '''
 #import "LatencyProbe.h"
 #import "HostPathRank.h"
+''' + next(line for line in ranking.splitlines() if line.startswith('static const int kSwitchImprovementMs')) + '''
+''' + ranking[ranking.index('int host_path_rank_key('):ranking.index('void host_path_probe_order(')] + '''
 #define Log(...) ((void)0)
 static double now;
 static int attempts;
@@ -23,12 +26,12 @@ static NSNumber *probe(NSString *address) {
 }
 @end
 void host_app_rtt_set_active(int active) {}
-int host_app_rtt_display_ms(int us) { return 8; }
+int host_app_rtt_display_ms(int us) { return us / 1000; }
 int host_app_rtt_measure(const char *host, int port, int samples, int timeout, HostAppRtt *out) {
     attempts++;
     assert(attempts < 20);
-    assert(!probe(@"other"));
-    *out = (HostAppRtt){0};
+    probe(@"other");
+    *out = (HostAppRtt){.median_us = strcmp(host, "first") == 0 ? 60000 : 5000};
     return success ? 0 : -1;
 }
 @implementation LatencyProbe
@@ -40,7 +43,8 @@ int main(void) {
         [LatencyProbe setHostPageActive:YES];
         int expected = 0;
         for (NSNumber *delay in @[@30, @60, @120, @240, @300, @300]) {
-            assert(!probe(@"first") && attempts == ++expected);
+            assert(!probe(@"first"));
+            assert(!probe(@"other") && attempts == ++expected);
             [LatencyProbe setHostPageActive:NO];
             now += delay.intValue - 1;
             [LatencyProbe setHostPageActive:YES];
@@ -48,12 +52,27 @@ int main(void) {
             now++;
         }
         success = YES;
-        assert(probe(@"first").intValue == 8 && attempts == ++expected);
-        now += 14;
-        assert(!probe(@"other") && attempts == expected);
-        assert(probe(@"first").intValue == 8 && attempts == expected);
-        now++;
-        assert(probe(@"other").intValue == 8 && attempts == ++expected);
+        for (int round = 0; round < 12; round++) {
+            NSNumber *first = probe(@"first");
+            NSNumber *other = probe(@"other");
+            if (round % 3 == 0) expected++;
+            assert(attempts == expected);
+            if (round >= 3) {
+                assert(first.intValue == 60 && other.intValue == 5);
+                HostPathSample paths[] = {{.reachable = 1, .rtt_ms = first.intValue},
+                                          {.reachable = 1, .rtt_ms = other.intValue}};
+                HostPathScore scores[2] = {0};
+                assert(host_path_select(paths, scores, 2, 0) == 1);
+            }
+            now += 5;
+        }
+        probe(@"first");
+        assert(attempts == ++expected);
+        // the other address goes silent right after being seen: it costs one round, not the whole host
+        now += 15;
+        probe(@"first");
+        now += 5;
+        assert(probe(@"first").intValue == 60 && attempts == ++expected);
     }
 }
 '''
