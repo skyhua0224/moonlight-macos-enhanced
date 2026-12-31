@@ -77,10 +77,10 @@ SwitchCommonOutputPacket_t switchRumblePacket;
         IOHIDDeviceSetReport((__bridge IOHIDDeviceRef)device, kIOHIDReportTypeOutput, report[0], report, sizeof(report));
     };
     if (!low && !high) {
-        dispatch_async(self.enableVibrationQueue, write);
+        dispatch_async(self.steamRumbleQueue, write);
         return;
     }
-    dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, self.enableVibrationQueue);
+    dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, self.steamRumbleQueue);
     slot.steamRumbleTimer = timer;
     dispatch_source_set_event_handler(timer, write);
     dispatch_source_set_timer(timer, DISPATCH_TIME_NOW, STEAM_RUMBLE_RESEND_US * NSEC_PER_USEC, NSEC_PER_MSEC);

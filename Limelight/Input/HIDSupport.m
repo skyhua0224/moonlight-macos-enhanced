@@ -3101,6 +3101,7 @@ void myHIDDeviceRemovalCallback(void * _Nullable        context,
     self.rumbleQueue = dispatch_queue_create("rumbleQueue", nil);
     
     self.enableVibrationQueue = dispatch_queue_create("enableVibrationQueue", nil);
+    self.steamRumbleQueue = dispatch_queue_create("steamRumbleQueue", nil);
 
     self.hidReadSemaphore = dispatch_semaphore_create(0);
 

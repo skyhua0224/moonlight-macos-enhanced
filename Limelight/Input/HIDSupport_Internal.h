@@ -104,6 +104,7 @@
 @property (atomic) BOOL waitingForVibrationEnable;
 @property (atomic) UInt32 startedWaitingForVibrationEnable;
 @property (nonatomic) dispatch_queue_t enableVibrationQueue;
+@property (nonatomic) dispatch_queue_t steamRumbleQueue;  // its own: a Switch write may block the other one
 
 @property (nonatomic) BOOL switchUsingBluetooth;
 @property (nonatomic) UInt8 switchCommandNumber;
